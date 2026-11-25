@@ -131,7 +131,7 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
                             )
                         })
                 } else {
-                    crate::laboratory::normalized(&crate::reports::ObservationPayload {
+                    crate::laboratory::normalized(&crate::reports::ImportedBloodTestItem {
                         raw_lab_code: None,
                         raw_name: name.clone(),
                         raw_result: value.to_string(),
@@ -293,7 +293,7 @@ fn special_sample(
         crate::laboratory::qualitative_shape(&label)?;
         (label, unit)
     };
-    let payload = crate::reports::ObservationPayload {
+    let payload = crate::reports::ImportedBloodTestItem {
         raw_lab_code: None,
         raw_name: name.to_owned(),
         raw_result: raw.clone(),
@@ -317,7 +317,7 @@ fn special_sample(
     };
     let custom = crate::laboratory::metric_definition(metric)
         .is_none()
-        .then(|| crate::laboratory::CustomMetric {
+        .then(|| crate::laboratory::LlhBloodTestItem {
             metric_id: metric.to_owned(),
             name: name.to_owned(),
             standard_unit: crate::laboratory::custom_unit(unit).to_owned(),

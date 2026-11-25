@@ -24,6 +24,7 @@ struct MetricChart: View {
     @State var window: ChartWindow?
     @State var selected: JSONValue?
     @State var selectedLevelID: String?
+    @State var expandedRangeID: String?
     @State var referenceSelection: ReferenceGuideSelection?
     @State var hiddenSources: Set<String> = []
     @State var hiddenComponents: Set<String> = []
@@ -85,13 +86,50 @@ struct MetricChart: View {
             ($0["last_at"].numberValue ?? 0) >= plotStart && ($0["last_at"].numberValue ?? 0) < plotEnd
         }
         let deviceNames = Dictionary(uniqueKeysWithValues: sourceKeys.map { key in
-            (key, SourceNames.label(key: key, fallback: names[key] ?? key, aliases: .null, catalog: model.sourceCatalog))
+            (key, model.sourceLabel(key, name: names[key] ?? key))
         })
         return ReferenceLevels.levels(days: days, names: deviceNames)
     }
     private var referenceBand: JSONValue {
         referenceLevels.first { $0["id"].stringValue == selectedLevelID } ??
         referenceLevels.filter { ($0["days"].numberValue ?? 0) > 0 }.max { ($0["days"].numberValue ?? 0) < ($1["days"].numberValue ?? 0) } ?? .null
+    }
+    @ViewBuilder private func intervalRows(_ levels: [JSONValue], component: String) -> some View {
+        ForEach(levels, id: \.identifier) { level in
+            let key = component + "|" + level.identifier
+            let expanded = expandedRangeID == key
+            let sources = level["sources"].arrayValue.map(\.stringValue) + (level["general"].boolValue ? [uiText("General reference")] : [])
+            let labels = level["labels"].arrayValue.map { uiLabel($0.stringValue) }
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    expandedRangeID = expanded ? nil : key
+                    selectedLevelID = level.identifier
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text((sources + labels).joined(separator: " · "))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(ReferenceIntervalText.compact(level, unit: displayUnit, divisor: divisor))
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.subheadline.weight(.regular))
+                    .foregroundStyle(.primary)
+                    #if !os(Android)
+                    .contentShape(Rectangle())
+                    #endif
+                }.buttonStyle(.plain)
+                if expanded {
+                    ForEach(["low", "in_range", "high"], id: \.self) { status in
+                        HStack {
+                            Text(uiLabel(status == "low" ? "Below range" : status == "high" ? "Above range" : "In range"))
+                            Spacer()
+                            let count = Int(level[status].numberValue ?? 0)
+                            Text(count == 1 ? uiText("1 day") : uiText("\(count) days"))
+                        }.font(.caption)
+                    }
+                }
+            }.padding(10)
+        }
     }
     private var yDomain: ClosedRange<Double> {
         if !scaleLabels.isEmpty { return -0.25...(Double(scaleLabels.count - 1) + 0.25) }
@@ -176,7 +214,7 @@ struct MetricChart: View {
     }
     private var segments: [JSONValue] {
         let deviceNames = Dictionary(uniqueKeysWithValues: sourceKeys.map { key in
-            (key, SourceNames.label(key: key, fallback: names[key] ?? key, aliases: .null, catalog: model.sourceCatalog))
+            (key, model.sourceLabel(key, name: names[key] ?? key))
         })
         return ChartRangeSegments.segments(rows: rows, names: deviceNames)
     }
@@ -399,62 +437,6 @@ struct MetricChart: View {
                     Text([value, displayUnit].filter { !$0.isEmpty }.joined(separator: " "))
                 }.font(.subheadline).padding(12).background(Color.secondary.opacity(0.16), in: Capsule())
             }
-            if !components.isEmpty {
-                ForEach(Array(components.enumerated()), id: \.offset) { index, component in
-                    Button {
-                        let key = component["id"].stringValue
-                        if hiddenComponents.contains(key) { hiddenComponents.remove(key) } else { hiddenComponents.insert(key) }
-                        selected = nil
-                    } label: {
-                        HStack {
-                            Circle().fill(hiddenComponents.contains(component["id"].stringValue) ? Color.secondary : SourceLegend.colors[index % SourceLegend.colors.count]).frame(width: 10, height: 10)
-                            Text(component["title"].stringValue)
-                            Spacer()
-                            let reading = ranges["latest_reading"]
-                            if !hiddenSources.contains(reading["source"].stringValue), let value = reading["values"][component["id"].stringValue].numberValue {
-                                Text("\(number(value)) \(displayUnit)")
-                            } else { Text("—") }
-                        }.frame(minHeight: 44)
-                    }.buttonStyle(.plain)
-                    let days = ReferenceLevels.visibleDays(component["chart_ranges"]["reference_days"].arrayValue, start: plotStart, end: plotEnd, unit: unit, hiddenSources: hiddenSources)
-                    let levels = ReferenceLevels.levels(days: days, names: names)
-                    if !levels.isEmpty {
-                        HStack {
-                            Text(uiText("\(component["title"].stringValue) · Reference Levels")).font(.subheadline)
-                            ReferenceGuideButton {
-                                referenceSelection = ReferenceGuideSelection(guidance: component["reference_guidance"], assessment: ReferenceLevels.latestAssessment(days))
-                            }
-                        }
-                        ForEach(Array(levels.enumerated()), id: \.offset) { _, level in
-                            HStack { Text(uiLabel(level["label"].stringValue)); Spacer(); let count = Int(level["days"].numberValue ?? 0); Text(count == 0 ? "—" : "\(count) \(count == 1 ? "day" : "days")") }.font(.caption)
-                        }
-                    } else { Text(uiText("No reference level")).font(.caption).foregroundStyle(.secondary) }
-                }
-                if !hiddenSources.contains(ranges["latest_reading"]["source"].stringValue), let at = ranges["latest_reading"]["at"].numberValue {
-                    Text(uiText("Latest record: \(Date(timeIntervalSince1970: at).formatted())")).font(.caption).foregroundStyle(.secondary)
-                }
-            } else if !referenceLevels.isEmpty {
-                HStack(spacing: 4) {
-                    Text(uiText("Reference Levels")).font(.subheadline)
-                    ReferenceGuideButton {
-                        referenceSelection = ReferenceGuideSelection(guidance: guidance, assessment: (selected ?? rows.max { ($0["last_at"].numberValue ?? 0) < ($1["last_at"].numberValue ?? 0) })?["reference_assessment"] ?? .null)
-                    }
-                }
-                ForEach(Array(referenceLevels.enumerated()), id: \.offset) { _, level in
-                    Button { selectedLevelID = level["id"].stringValue } label: {
-                        HStack {
-                            Text(uiLabel(level["label"].stringValue))
-                            Spacer()
-                            let count = Int(level["days"].numberValue ?? 0)
-                            Text(count == 0 ? "—" : "\(count) \(count == 1 ? "day" : "days")")
-                        }.font(.subheadline).padding(12)
-                            .foregroundStyle(.primary)
-                            .background(level["id"] == referenceBand["id"] ? Color.pink.opacity(0.25) : Color.secondary.opacity(0.12), in: Capsule())
-                    }.buttonStyle(.plain)
-                }
-            } else {
-                Text(uiText("No reference level")).font(.subheadline).foregroundStyle(.secondary)
-            }
             ForEach(Array(sourceKeys.enumerated()), id: \.element) { index, key in
                 Button {
                     if hiddenSources.contains(key) { hiddenSources.remove(key) }
@@ -486,6 +468,50 @@ struct MetricChart: View {
                     .accessibilityHint(uiText("Double tap to toggle this source in the chart"))
                     #endif
             }
+            if !components.isEmpty {
+                ForEach(Array(components.enumerated()), id: \.offset) { index, component in
+                    Button {
+                        let key = component["id"].stringValue
+                        if hiddenComponents.contains(key) { hiddenComponents.remove(key) } else { hiddenComponents.insert(key) }
+                        selected = nil
+                    } label: {
+                        HStack {
+                            Circle().fill(hiddenComponents.contains(component["id"].stringValue) ? Color.secondary : SourceLegend.colors[index % SourceLegend.colors.count]).frame(width: 10, height: 10)
+                            Text(component["title"].stringValue)
+                            Spacer()
+                            let reading = ranges["latest_reading"]
+                            if !hiddenSources.contains(reading["source"].stringValue), let value = reading["values"][component["id"].stringValue].numberValue {
+                                Text("\(number(value)) \(displayUnit)")
+                            } else { Text("—") }
+                        }.frame(minHeight: 44)
+                    }.buttonStyle(.plain)
+                    let days = ReferenceLevels.visibleDays(component["chart_ranges"]["reference_days"].arrayValue, start: plotStart, end: plotEnd, unit: unit, hiddenSources: hiddenSources)
+                    let levels = ReferenceLevels.levels(days: days, names: Dictionary(uniqueKeysWithValues: sourceKeys.map { ($0, model.sourceLabel($0, name: names[$0] ?? $0)) }))
+                    if !levels.isEmpty {
+                        HStack {
+                            Text(uiText("\(component["title"].stringValue) · Reference Levels")).font(.subheadline)
+                            ReferenceGuideButton {
+                                referenceSelection = ReferenceGuideSelection(guidance: component["reference_guidance"], assessment: ReferenceLevels.latestAssessment(days))
+                            }
+                        }
+                        intervalRows(levels, component: component["id"].stringValue)
+                    } else { Text(uiText("No reference level")).font(.caption).foregroundStyle(.secondary) }
+                }
+                if !hiddenSources.contains(ranges["latest_reading"]["source"].stringValue), let at = ranges["latest_reading"]["at"].numberValue {
+                    Text(uiText("Latest record: \(Date(timeIntervalSince1970: at).formatted())")).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if !referenceLevels.isEmpty {
+                HStack(spacing: 4) {
+                    Text(uiText("Reference Levels")).font(.subheadline)
+                    ReferenceGuideButton {
+                        referenceSelection = ReferenceGuideSelection(guidance: guidance, assessment: (selected ?? rows.max { ($0["last_at"].numberValue ?? 0) < ($1["last_at"].numberValue ?? 0) })?["reference_assessment"] ?? .null)
+                    }
+                }
+                intervalRows(referenceLevels, component: "")
+            } else {
+                Text(uiText("No reference level")).font(.subheadline).foregroundStyle(.secondary)
+            }
+
 
         }.navigationDestination(item: $referenceSelection) { selection in
             ReferenceGuidePage(model: model, guidance: selection.guidance, assessment: selection.assessment)

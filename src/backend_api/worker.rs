@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-type ObservationPayload = crate::reports::ObservationPayload;
+type ImportedBloodTestItem = crate::reports::ImportedBloodTestItem;
 
 #[derive(sqlx::FromRow)]
 struct StoredCandidate {
@@ -22,11 +22,11 @@ struct StoredCandidate {
     payload_json: String,
 }
 
-fn same_printed_result(a: &ObservationPayload, b: &ObservationPayload) -> bool {
+fn same_printed_result(a: &ImportedBloodTestItem, b: &ImportedBloodTestItem) -> bool {
     same_printed_identity(a, b) && a.raw_result.trim() == b.raw_result.trim()
 }
 
-fn same_printed_identity(a: &ObservationPayload, b: &ObservationPayload) -> bool {
+fn same_printed_identity(a: &ImportedBloodTestItem, b: &ImportedBloodTestItem) -> bool {
     a.source.page == b.source.page
         && crate::laboratory_names::key(&a.raw_name) == crate::laboratory_names::key(&b.raw_name)
         && a.raw_unit.as_deref().map(str::trim) == b.raw_unit.as_deref().map(str::trim)
@@ -438,9 +438,9 @@ async fn rescan_unique_candidates(
     source: Option<&str>,
     document_date: Option<&str>,
     metadata: &crate::lab_metric_metadata::Metadata,
-    candidates: Vec<ObservationPayload>,
-) -> Result<Vec<ObservationPayload>, AppError> {
-    let key_for = |payload: &ObservationPayload, source: Option<&str>, date: Option<&str>| {
+    candidates: Vec<ImportedBloodTestItem>,
+) -> Result<Vec<ImportedBloodTestItem>, AppError> {
+    let key_for = |payload: &ImportedBloodTestItem, source: Option<&str>, date: Option<&str>| {
         let metric = crate::reports::learned_report_mapping(payload, metadata)
             .or_else(|| crate::laboratory::resolved_report_metric(payload, source));
         crate::report_dedup::result_key(payload, metric, date)
@@ -475,7 +475,7 @@ async fn reconcile_page(
     transaction: &mut sqlx::SqliteTransaction<'_>,
     job: &ClaimedJob,
     page: i64,
-    candidates: Vec<ObservationPayload>,
+    candidates: Vec<ImportedBloodTestItem>,
 ) -> Result<(), AppError> {
     let stored: Vec<StoredCandidate> = sqlx::query_as(queries::REPORT_CANDIDATES)
         .bind(&job.user_id)
@@ -485,7 +485,7 @@ async fn reconcile_page(
     let stored = stored
         .into_iter()
         .map(|row| {
-            let payload: ObservationPayload = serde_json::from_str(&row.payload_json)?;
+            let payload: ImportedBloodTestItem = serde_json::from_str(&row.payload_json)?;
             Ok((row, payload))
         })
         .collect::<Result<Vec<_>, AppError>>()?;

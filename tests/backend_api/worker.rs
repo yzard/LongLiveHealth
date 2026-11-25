@@ -120,7 +120,7 @@ async fn new_submitted_metric_and_loinc_are_used_for_rescans_and_first_imports()
         .unwrap();
     assert_eq!(first["observations"][0]["status"], "pending");
     assert!(first["observations"][0]["resolved_metric_id"].is_null());
-    let mut payload: longlivehealth::reports::ObservationPayload =
+    let mut payload: longlivehealth::reports::ImportedBloodTestItem =
         serde_json::from_value(first["observations"][0]["payload"].clone()).unwrap();
     assert!(
         change(

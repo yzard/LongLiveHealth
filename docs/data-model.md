@@ -1,5 +1,7 @@
 # 数据模型与计算规则
 
+血检项目与导入结果的术语和关联约束以[血检领域模型](blood-test-items.md)为准。
+
 当前数据库以 `src/backend_api/database/schema.sql` 为准（schema v1）。只初始化空库或重开 v1；用户明确不需要 migration，旧迁移文件已移除。以下对应当前表与领域规则；所有用户数据表和关联都有用户归属。
 
 ## 实体

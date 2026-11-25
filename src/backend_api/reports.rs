@@ -3,7 +3,7 @@ use crate::{
     database::{Database, queries},
     error::AppError,
     lab_metric_metadata::{self, Metadata, test_code},
-    laboratory::CustomMetric,
+    laboratory::LlhBloodTestItem,
     models::ListRequest,
 };
 use chrono::{DateTime, NaiveDate};
@@ -23,7 +23,7 @@ pub struct Source {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ObservationPayload {
+pub struct ImportedBloodTestItem {
     pub raw_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_lab_code: Option<String>,
@@ -68,7 +68,7 @@ pub struct OcrNormalization {
     pub unit: String,
 }
 
-impl ObservationPayload {
+impl ImportedBloodTestItem {
     fn mapping_loinc(&self) -> Option<&str> {
         if let Some(UnmappedChoice::New(metric)) = &self.unmapped_choice
             && let Some(code) = metric.loinc_code.as_deref()
@@ -225,7 +225,7 @@ pub struct Observation {
     pub report_id: String,
     pub revision: i64,
     pub status: String,
-    pub payload: ObservationPayload,
+    pub payload: ImportedBloodTestItem,
     pub interpretation: crate::laboratory::Interpretation,
     pub resolved_metric_id: Option<String>,
     #[serde(skip)]
@@ -246,7 +246,7 @@ pub struct Observation {
 pub(crate) const REPORTED_METRIC_PREFIX: &str = "reported:";
 
 pub(crate) fn reported_identity(
-    payload: &ObservationPayload,
+    payload: &ImportedBloodTestItem,
     source_name: Option<&str>,
     report_id: &str,
 ) -> String {
@@ -297,7 +297,7 @@ pub struct BrowseIssue {
 }
 
 // A reported assay threshold is a review suggestion. The printed result remains intact.
-fn negative_bound(payload: &ObservationPayload) -> Option<String> {
+fn negative_bound(payload: &ImportedBloodTestItem) -> Option<String> {
     let unit = payload.raw_unit.as_deref()?.trim();
     if unit.is_empty()
         || !matches!(
@@ -320,10 +320,10 @@ fn negative_bound(payload: &ObservationPayload) -> Option<String> {
 }
 
 fn browse_issues(
-    payload: &ObservationPayload,
+    payload: &ImportedBloodTestItem,
     interpretation: &crate::laboratory::Interpretation,
     metric: Option<&str>,
-    custom: Option<&CustomMetric>,
+    custom: Option<&LlhBloodTestItem>,
     candidates: &[crate::laboratory::MetricSuggestion<'_>],
 ) -> Vec<BrowseIssue> {
     let mut issues = Vec::new();
@@ -491,7 +491,7 @@ struct StoredObservation {
 struct ReportSnapshot {
     document: Value,
     observations: Vec<StoredObservation>,
-    custom_metrics: Vec<CustomMetric>,
+    custom_metrics: Vec<LlhBloodTestItem>,
     metadata: Metadata,
     evidence: Vec<(i64, Option<String>, bool)>,
 }
@@ -499,13 +499,13 @@ struct ReportSnapshot {
 impl StoredObservation {
     fn decode(
         self,
-        custom_metrics: &[CustomMetric],
+        custom_metrics: &[LlhBloodTestItem],
         metadata: &Metadata,
         native_links: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
         include_suggestions: bool,
         language: crate::interface_language::Language,
     ) -> Result<Observation, AppError> {
-        let mut payload: ObservationPayload = serde_json::from_str(&self.payload_json)?;
+        let mut payload: ImportedBloodTestItem = serde_json::from_str(&self.payload_json)?;
         let context: Value = serde_json::from_str(&self.context_json)?;
         let code = payload.mapping_loinc();
         let learned = code
@@ -700,10 +700,10 @@ impl StoredObservation {
 }
 
 fn resolve_report_mapping<'a>(
-    payload: &'a ObservationPayload,
+    payload: &'a ImportedBloodTestItem,
     status: &str,
     source: Option<&str>,
-    custom_metrics: &'a [CustomMetric],
+    custom_metrics: &'a [LlhBloodTestItem],
     metadata: &'a Metadata,
 ) -> Option<&'a str> {
     if status == "pending"
@@ -729,7 +729,7 @@ pub struct ReportResultChange {
     pub observation_id: Option<String>,
     pub expected_revision: Option<i64>,
     pub status: ReportResultStatus,
-    pub payload: ObservationPayload,
+    pub payload: ImportedBloodTestItem,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -750,9 +750,9 @@ pub struct NewMetric {
 }
 
 impl NewMetric {
-    fn definition(&self, metric_id: String) -> CustomMetric {
+    fn definition(&self, metric_id: String) -> LlhBloodTestItem {
         let unit = crate::laboratory::custom_unit(&self.standard_unit);
-        CustomMetric {
+        LlhBloodTestItem {
             metric_id,
             name: self.name.trim().to_owned(),
             standard_unit: if unit.is_empty() {
@@ -763,7 +763,7 @@ impl NewMetric {
         }
     }
 
-    fn matches_existing(&self, available: &[CustomMetric], metadata: &Metadata) -> bool {
+    fn matches_existing(&self, available: &[LlhBloodTestItem], metadata: &Metadata) -> bool {
         let definition = self.definition(String::new());
         let name = crate::laboratory_names::key(&definition.name);
         let matches_name = |id: &str, original: &str| {
@@ -816,7 +816,7 @@ async fn insert_custom_metric(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     user_id: &str,
     metric: &NewMetric,
-) -> Result<CustomMetric, AppError> {
+) -> Result<LlhBloodTestItem, AppError> {
     let custom = metric.definition(format!("custom:{}", uuid::Uuid::new_v4()));
     let inserted = sqlx::query(queries::INSERT_CUSTOM_LAB_METRIC)
         .bind(&custom.metric_id)
@@ -848,7 +848,7 @@ pub fn parse_time(input: &str) -> Result<i64, AppError> {
 }
 
 impl Database {
-    pub async fn custom_metrics(&self, user_id: &str) -> Result<Vec<CustomMetric>, AppError> {
+    pub async fn custom_metrics(&self, user_id: &str) -> Result<Vec<LlhBloodTestItem>, AppError> {
         Ok(sqlx::query_as(queries::CUSTOM_LAB_METRICS)
             .bind(user_id)
             .fetch_all(&self.pool)
@@ -1317,7 +1317,7 @@ impl Database {
                     .await?;
             }
         }
-        let mut custom_metrics: Vec<CustomMetric> = sqlx::query_as(queries::CUSTOM_LAB_METRICS)
+        let mut custom_metrics: Vec<LlhBloodTestItem> = sqlx::query_as(queries::CUSTOM_LAB_METRICS)
             .bind(user_id)
             .fetch_all(&mut *transaction)
             .await?;
@@ -1346,7 +1346,7 @@ impl Database {
                 .map(|row| {
                     Ok((
                         row.observation_id,
-                        serde_json::from_str::<ObservationPayload>(&row.payload_json)?,
+                        serde_json::from_str::<ImportedBloodTestItem>(&row.payload_json)?,
                     ))
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
@@ -1393,7 +1393,7 @@ impl Database {
                     if Some(revision) != observation.expected_revision {
                         return Err(AppError::Conflict("Observation changed"));
                     }
-                    let payload: ObservationPayload = serde_json::from_str(&payload)?;
+                    let payload: ImportedBloodTestItem = serde_json::from_str(&payload)?;
                     (id, revision + 1, Some((status, payload)), candidate_key)
                 } else {
                     (uuid::Uuid::new_v4().to_string(), 1, None, None)
@@ -1501,6 +1501,33 @@ impl Database {
                     return Err(AppError::Invalid(
                         "Browse metric is not available for this account",
                     ));
+                }
+                let standard_unit = crate::laboratory::metric_standard_unit(&id, metric);
+                if !crate::laboratory::association_units_compatible(&id, standard_unit, payload) {
+                    return Err(AppError::BloodTestAssociation(format!(
+                        "Units are incompatible for {}: imported unit {}; LLH blood test item unit {}. A verified conversion is required.",
+                        payload.raw_name,
+                        payload.raw_unit.as_deref().unwrap_or("Unit Not Specified"),
+                        standard_unit.unwrap_or("Unit Not Specified"),
+                    )));
+                }
+                let imported_identity = crate::laboratory::infer_metric(&payload.raw_name, None)
+                    .filter(|id| {
+                        *id != "vitamin_d_unspecified"
+                            && crate::laboratory::metric_definition(id).is_some()
+                    });
+                let target_identity = crate::laboratory::metric_definition(&id)
+                    .map(|item| item.metric_id)
+                    .or_else(|| {
+                        metric.and_then(|item| crate::laboratory::infer_metric(&item.name, None))
+                    });
+                if let (Some(imported), Some(target)) = (imported_identity, target_identity)
+                    && imported != target
+                {
+                    return Err(AppError::BloodTestAssociation(format!(
+                        "Name mismatch: imported item {} identifies {}; selected LLH blood test item identifies {}. Review the analyte before submitting.",
+                        payload.raw_name, imported, target,
+                    )));
                 }
                 if let Some(code) = mapping_code.as_deref()
                     && previous.as_ref().is_none_or(|(status, prior)| {
@@ -1803,7 +1830,7 @@ pub async fn trends(
         let mut shape = crate::laboratory::chart_shape(quantity, &observation.payload.raw_result);
         let raw_unit = observation.payload.raw_unit.as_deref().unwrap_or("").trim();
         if shape.is_none() && observation.reported_metric_id.is_some() {
-            let definition = CustomMetric {
+            let definition = LlhBloodTestItem {
                 metric_id: id.to_owned(),
                 name: observation.payload.raw_name.clone(),
                 standard_unit: crate::laboratory::custom_unit(raw_unit).to_owned(),
@@ -1877,7 +1904,7 @@ pub struct ExtractionInputRequest {
 }
 
 pub(crate) fn learned_report_mapping<'a>(
-    payload: &ObservationPayload,
+    payload: &ImportedBloodTestItem,
     metadata: &'a Metadata,
 ) -> Option<&'a str> {
     if payload.metric_id.is_some()
@@ -1907,13 +1934,13 @@ impl Database {
         &self,
         user: &str,
         rows: Vec<StoredObservation>,
-        mut custom_metrics: Vec<CustomMetric>,
+        mut custom_metrics: Vec<LlhBloodTestItem>,
         metadata: Metadata,
         include_suggestions: bool,
         connection: Option<&mut SqliteConnection>,
     ) -> Result<Vec<Observation>, AppError> {
         custom_metrics.extend(metadata.named_report_metrics());
-        let needs_review_catalog = |payload: &ObservationPayload| {
+        let needs_review_catalog = |payload: &ImportedBloodTestItem| {
             payload
                 .metric_id
                 .as_deref()

@@ -2,9 +2,9 @@ use crate::{
     clinical_labs::Group,
     database::{Database, queries},
     error::AppError,
-    laboratory::{CustomMetric, LOINC_METRICS, loinc_metric, split_test_code},
+    laboratory::{LOINC_METRICS, LlhBloodTestItem, loinc_metric, split_test_code},
     metric_history,
-    reports::ObservationPayload,
+    reports::ImportedBloodTestItem,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,17 +56,19 @@ impl Metadata {
         })
     }
 
-    pub fn named_report_metrics(&self) -> impl Iterator<Item = CustomMetric> + '_ {
-        self.named_reports.iter().map(|(id, metric)| CustomMetric {
-            metric_id: id.clone(),
-            name: self.aliases[id].clone(),
-            standard_unit: metric.standard_unit.clone(),
-        })
+    pub fn named_report_metrics(&self) -> impl Iterator<Item = LlhBloodTestItem> + '_ {
+        self.named_reports
+            .iter()
+            .map(|(id, metric)| LlhBloodTestItem {
+                metric_id: id.clone(),
+                name: self.aliases[id].clone(),
+                standard_unit: metric.standard_unit.clone(),
+            })
     }
 
     pub fn report_suggestion<'a>(
         &'a self,
-        payload: &ObservationPayload,
+        payload: &ImportedBloodTestItem,
         source: Option<&str>,
         report_id: &str,
     ) -> Option<&'a str> {
@@ -152,7 +154,7 @@ impl Metadata {
     }
 }
 
-pub(crate) fn test_code(payload: &ObservationPayload) -> Option<&str> {
+pub(crate) fn test_code(payload: &ImportedBloodTestItem) -> Option<&str> {
     split_test_code(&payload.raw_name).1.filter(|code| {
         loinc_metric(code).is_some() || crate::loinc::long_common_name(code).is_some()
     })
@@ -163,8 +165,8 @@ pub(crate) fn is_clinical_id(id: &str) -> bool {
         .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-pub(crate) fn clinical_metric(group: &Group) -> Result<CustomMetric, AppError> {
-    let mut metric: CustomMetric = serde_json::from_value(group.definition.clone())?;
+pub(crate) fn clinical_metric(group: &Group) -> Result<LlhBloodTestItem, AppError> {
+    let mut metric: LlhBloodTestItem = serde_json::from_value(group.definition.clone())?;
     if metric.standard_unit.is_empty()
         && let Some(units) = group.definition["display_units"].as_array()
         && let [unit] = units.as_slice()
@@ -220,7 +222,7 @@ pub(crate) async fn link_submitted(
     native_links: &BTreeMap<String, BTreeSet<String>>,
     target: LinkTarget<'_>,
     code: &str,
-    observation: &ObservationPayload,
+    observation: &ImportedBloodTestItem,
 ) -> Result<bool, AppError> {
     let LinkTarget {
         id,
@@ -303,7 +305,7 @@ pub(crate) async fn register_existing_report_aliases(database: &Database) -> Res
                 .fetch_all(&mut *transaction)
                 .await?;
         for (report_id, payload, context) in originals {
-            let payload: ObservationPayload = serde_json::from_str(&payload)?;
+            let payload: ImportedBloodTestItem = serde_json::from_str(&payload)?;
             let context: Value = serde_json::from_str(&context)?;
             let id = crate::reports::reported_identity(
                 &payload,

@@ -71,6 +71,18 @@ fn bounds_are_converted_without_becoming_exact_trend_values() {
 }
 
 #[test]
+fn trailing_digit_in_a_printed_reference_is_part_of_the_bound() {
+    let mut input = observation_payload();
+    input.metric_id = Some("creatinine".into());
+    input.raw_unit = Some("mg/dL".into());
+    input.reference_range = Some("0.67-1.31".into());
+    let reference = interpret(&input).reference;
+    assert_eq!(reference.lower.as_deref(), Some("0.67"));
+    assert_eq!(reference.upper.as_deref(), Some("1.31"));
+    assert_eq!(reference.unit.as_deref(), Some("mg/dL"));
+}
+
+#[test]
 fn reference_units_and_hba1c_affine_conversion_do_not_invent_context() {
     let mut input = observation_payload();
     input.metric_id = Some("glucose".into());

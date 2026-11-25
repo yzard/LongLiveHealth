@@ -1,5 +1,5 @@
 //! Deterministic, analyte-specific derivation. Printed values are never rewritten.
-use crate::reports::ObservationPayload;
+use crate::reports::ImportedBloodTestItem;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use std::str::FromStr;
@@ -123,7 +123,7 @@ pub(crate) fn metric_aliases(id: &str) -> impl Iterator<Item = &'static str> {
 pub(crate) type OcrMetricEntry<'a> = (&'a str, &'a str, &'a str, Vec<&'a str>, Vec<&'a str>);
 
 pub(crate) fn ocr_metric_catalog<'a>(
-    account_metrics: &'a [CustomMetric],
+    account_metrics: &'a [LlhBloodTestItem],
     account_codes: &'a std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     printed_aliases: &'a std::collections::BTreeMap<String, String>,
 ) -> Vec<OcrMetricEntry<'a>> {
@@ -160,14 +160,14 @@ pub(crate) fn ocr_metric_catalog<'a>(
         .collect()
 }
 
-pub(crate) fn known_ocr_metric(id: &str, account_metrics: &[CustomMetric]) -> bool {
+pub(crate) fn known_ocr_metric(id: &str, account_metrics: &[LlhBloodTestItem]) -> bool {
     DEFINITIONS.contains_key(id) || account_metrics.iter().any(|metric| metric.metric_id == id)
 }
 
 pub(crate) fn incompatible_unitless_candidate(
     id: &str,
     raw_unit: Option<&str>,
-    account_metrics: &[CustomMetric],
+    account_metrics: &[LlhBloodTestItem],
 ) -> bool {
     let standard_unit = DEFINITIONS
         .get(id)
@@ -187,7 +187,7 @@ pub(crate) fn incompatible_unitless_candidate(
 }
 
 pub(crate) fn subcount_warnings<'a>(
-    rows: impl Iterator<Item = &'a ObservationPayload>,
+    rows: impl Iterator<Item = &'a ImportedBloodTestItem>,
 ) -> Vec<Option<String>> {
     use std::collections::BTreeMap;
 
@@ -247,9 +247,9 @@ fn subcount_warning(
     unit: &str,
     count: Decimal,
     total: Decimal,
-    row: &ObservationPayload,
-    total_row: &ObservationPayload,
-    percent: Option<(Decimal, &ObservationPayload)>,
+    row: &ImportedBloodTestItem,
+    total_row: &ImportedBloodTestItem,
+    percent: Option<(Decimal, &ImportedBloodTestItem)>,
 ) -> String {
     let parent_label = if parent == "wbc" {
         "WBC"
@@ -302,9 +302,9 @@ fn subcount_warning(
 }
 
 fn printed_rounding_margin(
-    total: &ObservationPayload,
+    total: &ImportedBloodTestItem,
     total_cells: Decimal,
-    percent: &ObservationPayload,
+    percent: &ImportedBloodTestItem,
     percentage: Decimal,
 ) -> Option<Decimal> {
     let half_step = |text: &str| {
@@ -329,8 +329,8 @@ fn printed_rounding_margin(
 }
 
 pub(crate) fn verified_custom_candidate<'a>(
-    payload: &ObservationPayload,
-    custom: &'a [CustomMetric],
+    payload: &ImportedBloodTestItem,
+    custom: &'a [LlhBloodTestItem],
 ) -> Option<&'a str> {
     if payload.unmapped_choice.is_some() {
         return None;
@@ -540,7 +540,7 @@ pub fn is_administrative_name(name: &str) -> bool {
     )
 }
 
-pub fn resolved_metric(payload: &ObservationPayload) -> Option<&str> {
+pub fn resolved_metric(payload: &ImportedBloodTestItem) -> Option<&str> {
     if payload.unmapped_choice.is_some() || is_administrative_name(&payload.raw_name) {
         return None;
     }
@@ -665,7 +665,7 @@ pub(crate) fn canonical_history_id(id: &str) -> &str {
 }
 
 pub(crate) fn resolved_report_metric<'a>(
-    payload: &'a ObservationPayload,
+    payload: &'a ImportedBloodTestItem,
     source_name: Option<&str>,
 ) -> Option<&'a str> {
     let resolved = resolved_metric(payload);
@@ -765,7 +765,7 @@ pub fn infer_metric(name: &str, raw_unit: Option<&str>) -> Option<&'static str> 
 }
 
 #[derive(Clone, serde::Deserialize, Serialize, sqlx::FromRow)]
-pub struct CustomMetric {
+pub struct LlhBloodTestItem {
     pub metric_id: String,
     pub name: String,
     pub standard_unit: String,
@@ -791,7 +791,7 @@ pub(crate) fn history_comparison_unit<'a>(
 
 pub(crate) fn metric_standard_unit<'a>(
     id: &str,
-    custom: Option<&'a CustomMetric>,
+    custom: Option<&'a LlhBloodTestItem>,
 ) -> Option<&'a str> {
     custom
         .map(|metric| metric.standard_unit.as_str())
@@ -802,14 +802,21 @@ pub(crate) fn metric_standard_unit<'a>(
 pub(crate) fn association_units_compatible(
     metric_id: &str,
     standard_unit: Option<&str>,
-    payload: &crate::reports::ObservationPayload,
+    payload: &crate::reports::ImportedBloodTestItem,
 ) -> bool {
     let reported = payload
         .raw_unit
         .as_deref()
         .map(custom_unit)
         .filter(|unit| !unit.is_empty());
-    let standard = standard_unit.map(custom_unit);
+    let standard = standard_unit
+        .map(custom_unit)
+        .filter(|unit| !unit.is_empty());
+    if standard.is_none()
+        || (standard == Some("1") && qualitative_shape(&payload.raw_result).is_some())
+    {
+        return true;
+    }
     match reported {
         Some(unit) => {
             standard.is_some_and(|standard| conversion(metric_id, standard, unit).is_some())
@@ -877,7 +884,7 @@ pub(crate) fn metric_suggestions<'a>(
     raw_name: &str,
     raw_unit: Option<&str>,
     ocr_candidate: Option<&str>,
-    custom_metrics: &'a [CustomMetric],
+    custom_metrics: &'a [LlhBloodTestItem],
 ) -> Vec<MetricSuggestion<'a>> {
     let (printed, code) = split_test_code(raw_name);
     let coded = code.and_then(report_suggestion_code);
@@ -1326,7 +1333,7 @@ fn result_shape(raw: &str, unit: &str) -> Option<Shape> {
 
 fn derive(
     metric_id: Option<&str>,
-    custom: Option<&CustomMetric>,
+    custom: Option<&LlhBloodTestItem>,
     raw: &str,
     raw_unit: Option<&str>,
     origin: &'static str,
@@ -1487,21 +1494,21 @@ pub(crate) fn chart_shape(
     }
 }
 
-pub fn interpret(payload: &ObservationPayload) -> Interpretation {
+pub fn interpret(payload: &ImportedBloodTestItem) -> Interpretation {
     interpret_with_custom(payload, None)
 }
 
 pub(crate) fn interpret_with_custom(
-    payload: &ObservationPayload,
-    custom: Option<&CustomMetric>,
+    payload: &ImportedBloodTestItem,
+    custom: Option<&LlhBloodTestItem>,
 ) -> Interpretation {
     interpret_metric(payload, resolved_metric(payload), custom)
 }
 
 pub(crate) fn interpret_metric(
-    payload: &ObservationPayload,
+    payload: &ImportedBloodTestItem,
     metric: Option<&str>,
-    custom: Option<&CustomMetric>,
+    custom: Option<&LlhBloodTestItem>,
 ) -> Interpretation {
     let result = derive(
         metric,
@@ -1517,6 +1524,14 @@ pub(crate) fn interpret_metric(
         .filter(|text| !text.trim().is_empty())
     {
         None => Quantity::unavailable("missing_reference", None, "none"),
+        Some(raw) if shape(raw).is_some() => derive(
+            metric,
+            custom,
+            raw,
+            payload.raw_unit.as_deref(),
+            "observation",
+            true,
+        ),
         Some(raw) => {
             let explicit = raw.char_indices().find_map(|(index, _)| {
                 let (value, unit) = raw.split_at(index);
@@ -1550,10 +1565,50 @@ pub(crate) fn interpret_metric(
     }
 }
 
-pub fn normalized(payload: &ObservationPayload) -> Option<(String, String)> {
+pub fn normalized(payload: &ImportedBloodTestItem) -> Option<(String, String)> {
     let interpreted = interpret(payload).result;
     if interpreted.status != "exact" {
         return None;
     }
     Some((interpreted.value?, interpreted.unit?))
+}
+
+#[cfg(test)]
+mod association_contract_tests {
+    use super::*;
+
+    #[test]
+    fn unspecified_target_unit_allows_association_without_inventing_conversion() {
+        let payload: ImportedBloodTestItem = serde_json::from_value(serde_json::json!({
+            "raw_name":"Example test", "raw_result":"12", "raw_unit":"mg/L",
+            "reference_range":null, "report_flag":null, "sampled_at":"2026-11-19",
+            "metric_id":null, "source":{"page":1,"quote":"Example test 12 mg/L","bounding_box":null},
+            "notes":null
+        })).unwrap();
+        assert!(association_units_compatible(
+            "custom:example",
+            None,
+            &payload
+        ));
+        assert!(association_units_compatible(
+            "custom:example",
+            Some(""),
+            &payload
+        ));
+        assert!(!association_units_compatible(
+            "custom:example",
+            Some("1"),
+            &payload
+        ));
+        assert!(!association_units_compatible(
+            "custom:example",
+            Some("mmol/L"),
+            &payload
+        ));
+        assert!(association_units_compatible(
+            "custom:example",
+            Some("mg/L"),
+            &payload
+        ));
+    }
 }

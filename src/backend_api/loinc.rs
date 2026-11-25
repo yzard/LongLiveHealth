@@ -243,7 +243,7 @@ pub(crate) fn validate_association(
     existing: &BTreeSet<&str>,
     metric_id: &str,
     standard_unit: Option<&str>,
-    payload: &crate::reports::ObservationPayload,
+    payload: &crate::reports::ImportedBloodTestItem,
 ) -> Result<(), AppError> {
     if existing.is_empty() || existing.contains(incoming) {
         return Ok(());

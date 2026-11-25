@@ -377,7 +377,7 @@ fn write_zip(directory: &Path, raw: &Path) -> Result<(), AppError> {
     )?)
     .lines()
     .map(|line| {
-        Ok(serde_json::from_str::<crate::laboratory::CustomMetric>(
+        Ok(serde_json::from_str::<crate::laboratory::LlhBloodTestItem>(
             &line?,
         )?)
     })
@@ -388,7 +388,7 @@ fn write_zip(directory: &Path, raw: &Path) -> Result<(), AppError> {
         let row: Value = serde_json::from_str(&line?)?;
         let payload: Value =
             serde_json::from_str(row["payload_json"].as_str().ok_or(AppError::Internal)?)?;
-        let typed: crate::reports::ObservationPayload = serde_json::from_value(payload.clone())?;
+        let typed: crate::reports::ImportedBloodTestItem = serde_json::from_value(payload.clone())?;
         let custom = custom_metrics
             .iter()
             .find(|metric| Some(metric.metric_id.as_str()) == typed.metric_id.as_deref());

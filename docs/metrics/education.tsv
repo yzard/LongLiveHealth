@@ -172,3 +172,36 @@ hrv_rmssd|HRV RMSSD describes variation between consecutive normal heartbeats, i
 height|Height measures the vertical length of the body, usually in centimeters or meters. It provides context for body size and is used with weight to calculate body mass index.|healthconnect
 body_temperature|Body temperature measures how warm the body is, usually in degrees Celsius or Fahrenheit. The measurement site and time affect comparisons; use the recorded measurement method when reviewing changes.|healthconnect
 HKQuantityTypeIdentifierHeartRateVariabilityRMSSD|Recovery HRV measures variation between successive heartbeats using RMSSD, expressed in milliseconds. It reflects changes in autonomic nervous system activity associated with stress and recovery. Compare readings taken under similar conditions with your own history; sleep, activity and recording conditions affect the result. It is separate from SDNN and is not a recovery percentage.|recovery_hrv
+vitamin_d_25_oh_d2|This measures the circulating form of vitamin D made from vitamin D2, including D2 taken as a supplement. Total 25-hydroxyvitamin D also includes the D3 fraction.|vitamind
+afp_tumor_marker|Alpha-fetoprotein is a protein measured in blood. Changes over time can help monitor certain liver or germ cell tumors. Liver disease can also raise it.|afp
+urine_calcium_oxalate|Calcium oxalate can form crystals in urine. Microscopy identifies their shape. They can occur in healthy urine and are relevant when evaluating kidney stones.|crystals
+ca_19_9|CA 19-9 is a marker measured in blood to help monitor certain cancers, particularly pancreatic cancer. Bile duct blockage can also increase the result.|ca199
+cea|Carcinoembryonic antigen is a blood marker used to track some cancers, particularly colorectal cancer, during and after treatment. Smoking can also affect its level.|cea
+covid_antibody|This test detects antibodies to SARS-CoV-2. Depending on which viral protein the test targets, antibodies may reflect prior infection, vaccination, or both.|covidab
+covid_antibody_interpretation|This is the laboratory’s explanation of the SARS-CoV-2 antibody finding. It places the result in the context of the assay and the viral protein tested.|covidab
+urine_crystals|This reports how many crystals are seen in a urine sample. Crystal type, urine concentration and sample handling help explain the finding.|crystals
+urine_epithelial|Epithelial cells line body surfaces, including the urinary tract. The type and number seen in urine help distinguish ordinary shedding from other findings.|epithelial
+urine_granular_cast|Granular casts are tube-shaped structures containing granular material formed in kidney tubules. Their abundance and other urine findings help evaluate possible tubular injury.|casts
+hdl_percent_total_cholesterol|This percentage shows how much of total cholesterol is carried in HDL particles. It is calculated by dividing HDL cholesterol by total cholesterol and multiplying by 100.|cholesterol
+urine_heme|This urine test looks for heme, the pigment in hemoglobin. A positive dipstick may reflect red cells or free pigment; microscopy helps distinguish them.|urinalysis
+hav_igm|IgM antibodies to hepatitis A virus usually appear early in infection. The result is interpreted alongside symptoms, exposure history and liver tests.|hepatitis
+hav_ab|This measures antibodies to hepatitis A virus. Total antibody can reflect vaccination or past infection. A separate IgM result helps assess recent infection.|hepatitis
+hbv_surface_ab|Antibodies to hepatitis B surface antigen can develop after vaccination or recovery from infection. Other hepatitis B markers help distinguish these histories.|hepatitis
+hbv_surface_ag|Hepatitis B surface antigen is a viral protein detected in blood. Its presence can indicate current infection; other markers help establish timing.|hepatitis
+hcv_ab|Hepatitis C antibodies indicate an immune response to the virus. If the antibody screen is reactive, an RNA test determines whether virus is currently present.|hepatitis
+hcv_ab_signal|This ratio compares the antibody assay signal with its cutoff for a reactive result. The ratio depends on the assay and does not measure viral load.|hepatitis
+hiv_ag_ab|This screening test looks for HIV p24 antigen and antibodies to HIV. A reactive screen needs follow-up testing to establish the result.|hiv
+ldh|Lactate dehydrogenase is an enzyme found in many tissues. Blood levels can rise when cells are damaged, including when red cells break during sample collection.|ldh
+ldl_hdl_ratio|This divides LDL cholesterol by HDL cholesterol to compare the amounts carried by these two lipoproteins. It adds context to the individual lipid measurements.|cholesterol
+urine_mucus|Mucus can be seen under the microscope in urine. Small amounts are common; larger amounts are interpreted together with symptoms and other urine findings.|urinalysis
+urine_ph|Urine pH measures how acidic or alkaline the sample is. Diet and the kidneys’ handling of acid can influence it, and it helps assess stone formation.|urinalysis
+urine_rbc_cast|Red blood cell casts form when red cells become trapped in a protein mold within kidney tubules. Their presence helps localize bleeding to the kidney.|casts
+urine_rbc|This measures red blood cells present in the urine sample. The count helps evaluate bleeding along the urinary tract and is interpreted with collection conditions.|urinalysis
+urine_specific_gravity|Specific gravity compares the density of urine with water. It reflects dissolved substances and helps assess hydration and the kidneys’ ability to concentrate urine.|urinalysis
+urine_squamous|Squamous epithelial cells can enter a urine sample from the skin or genital tract during collection. Their abundance helps assess the quality of the specimen.|epithelial
+urine_urobilinogen|Urobilinogen forms when intestinal bacteria break down bilirubin. Some reaches the urine; the result can help assess liver function and red blood cell breakdown.|bilirubin
+vldl_cholesterol|This estimates the cholesterol carried in very-low-density lipoproteins, which also transport triglycerides. The estimate commonly uses the triglyceride measurement and depends on the calculation method.|cholesterol
+urine_wbc|White blood cells in a urine sample can accompany inflammation or infection in the urinary tract. Symptoms and other urine tests help interpret the count.|urinalysis
+HKClinicalTypeIdentifierLabResultRecord|A lab result record is an entry supplied by a healthcare organization. It preserves the reported test, result and collection details from that source.|clinical_records
+total_t4|Total thyroxine measures both free T4 and T4 attached to proteins in the blood. Changes in binding proteins can affect total T4 even when free T4 is unchanged.|t4
+triglyceride_hdl_ratio|This divides triglycerides by HDL cholesterol using the reported concentrations. It summarizes two parts of a lipid profile and depends on the units used.|cholesterol

@@ -2,7 +2,7 @@
 use crate::{
     database::{Database, queries},
     error::AppError,
-    reports::{ObservationPayload, REPORTED_METRIC_PREFIX, Source, TrendRequest, parse_time},
+    reports::{ImportedBloodTestItem, REPORTED_METRIC_PREFIX, Source, TrendRequest, parse_time},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::TryStreamExt;
@@ -538,7 +538,7 @@ fn append_value(
         excluded.push(json!({"point_id":id,"reason":"non_numeric_result"}));
         return;
     };
-    let payload = ObservationPayload {
+    let payload = ImportedBloodTestItem {
         raw_lab_code: None,
         raw_name: metric.into(),
         raw_result,

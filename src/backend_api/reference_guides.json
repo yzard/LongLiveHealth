@@ -1,5 +1,5 @@
 {
-  "version": "2026-10-31.2",
+  "version": "2026-11-25.1",
   "sources": {
     "abim": {
       "id": "abim",
@@ -651,7 +651,7 @@
               "lower": null,
               "upper": 70,
               "status": "low",
-              "label": "Below 70 mg/dL",
+              "label": "Low fasting glucose",
               "lower_inclusive": true,
               "upper_inclusive": false
             },
@@ -7454,7 +7454,7 @@
               "lower": 50,
               "upper": null,
               "status": "high",
-              "label": "Above 50 ng/mL: potential adverse effects",
+              "label": "Potential adverse effects",
               "lower_inclusive": false,
               "upper_inclusive": false
             }

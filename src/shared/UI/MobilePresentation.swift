@@ -19,9 +19,9 @@ extension View {
     }
     @ViewBuilder func metricChartInsets() -> some View {
         #if os(Android)
-        self.padding(.vertical, 12)
+        self.padding(.top, 12)
         #else
-        self.listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+        self.listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 0, trailing: 16))
         #endif
     }
     @ViewBuilder func stableDigits() -> some View {

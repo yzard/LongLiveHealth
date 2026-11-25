@@ -373,11 +373,7 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
                     .flatten()
                     .filter(|p| numeric(&p["value"]) == Some(value))
                     .collect();
-                // The total vitamin D levels list uses one population guide.
-                // Per-reading buckets retain their own laboratory assessment.
-                let total_vitamin_d_levels = period == "reference_days"
-                    && crate::laboratory::canonical_history_id(metric) == "vitamin_d_25_oh_total";
-                let printed = if matching.len() == 1 && !total_vitamin_d_levels {
+                let printed = if matching.len() == 1 {
                     report_assessment(matching[0], value, &unit)
                         .or_else(|| clinical_assessment(matching[0], value, &unit))
                 } else {
@@ -408,7 +404,11 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
                     if let Some(point) = matching.first() {
                         assessment["reference_origin"] = json!({"source_key":point["source_key"],"name":point["source_name"],"report_id":point["report_id"]});
                     }
-                    assessment["applicable_rule"] = json!({"id":format!("report:{}:{}:{}", assessment["unit"],assessment["lower"],assessment["upper"]),"kind":"report_reference","source":assessment["source"],"lower":assessment["lower"],"upper":assessment["upper"],"lower_inclusive":assessment["lower_inclusive"],"upper_inclusive":assessment["upper_inclusive"],"bands":[]});
+                    if let Some(source) = assessment["reference_origin"]["name"].as_str() {
+                        assessment["source"] =
+                            json!(format!("{source} · Original report reference interval"));
+                    }
+                    assessment["applicable_rule"] = json!({"id":format!("report:{}:{}:{}:{}", assessment["reference_origin"]["source_key"],assessment["unit"],assessment["lower"],assessment["upper"]),"kind":"report_reference","source":assessment["source"],"lower":assessment["lower"],"upper":assessment["upper"],"lower_inclusive":assessment["lower_inclusive"],"upper_inclusive":assessment["upper_inclusive"],"bands":[]});
                 }
                 assessment["measured_at"] = json!(at);
                 row["reference_assessment"] = assessment;

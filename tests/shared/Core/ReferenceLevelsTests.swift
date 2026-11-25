@@ -22,7 +22,7 @@ import Testing
         .object(["source": .string("scale"), "start_at": .number(start), "last_at": .number(start + 1), "unit": .string("kg"), "reference_assessment": .object(["label": .string("In range"), "status": .string("in_range"), "applicable_rule": .object(["id": .string("weight"), "lower": .number(50), "upper": .number(upper), "bands": .array([])])])])
     }
     let result = ReferenceLevels.levels(days: [day(0, 70), day(86400, 80)], names: [:])
-    let normal = result.filter { $0["status"] == .string("in_range") }
+    let normal = result
     #expect(normal.count == 2)
     #expect(normal.allSatisfy { $0["days"] == .number(1) })
 }
@@ -46,4 +46,33 @@ import Testing
     #expect(ReferenceIntervalText.interval(sleep,unit:"seconds",sleepDuration:true) == "7 hr 0 min ≤ value ≤ 9 hr 30 min")
     let clotting: JSONValue = .object(["lower":.number(11),"upper":.number(13.5)])
     #expect(ReferenceIntervalText.interval(clotting,unit:"s",sleepDuration:false) == "11 ≤ value ≤ 13.5 s")
+}
+
+@Test func identicalReferenceBoundsMergeSourcesAndCountEachDayOnce() {
+    func day(_ source: String, _ start: Double, general: Bool = false, inclusive: Bool = true) -> JSONValue {
+        .object(["source": .string(source), "start_at": .number(start), "unit": .string("mg/dL"),
+                 "reference_assessment": .object(["kind": .string(general ? "guide" : "report_reference"),
+                    "status": .string("in_range"), "applicable_rule": .object(["id": .string(source),
+                        "lower": .number(0.7), "upper": .number(1.3), "upper_inclusive": .bool(inclusive)])])])
+    }
+    let rows = ReferenceLevels.levels(days: [day("A", 0), day("B", 0), day("X", 86400, general: true), day("C", 0, inclusive: false)], names: [:])
+    #expect(rows.count == 2)
+    let merged = rows.first { $0["general"].boolValue }
+    #expect(merged?["sources"] == .array([.string("A"), .string("B")]))
+    #expect(merged?["in_range"] == .number(2))
+    #expect(merged?["low"] == .number(0))
+}
+
+@Test func generalBandsStayTogetherBeforeSourceGroups() {
+    func day(_ source: String, _ lower: Double, general: Bool = false) -> JSONValue {
+        .object(["source": .string(source), "start_at": .number(0), "unit": .string("ng/mL"),
+                 "reference_assessment": .object(["kind": .string(general ? "guide" : "report_reference"),
+                    "applicable_rule": .object(["lower": .number(lower), "upper": .number(lower + 10)])])])
+    }
+    let input = [day("B", 15), day("A", 25), day("guideline", 50, general: true),
+                 day("A", 10), day("guideline", 5, general: true), day("B", 50)]
+    let rows = ReferenceLevels.levels(days: input, names: [:])
+    #expect(rows.map { $0["lower"].numberValue } == [5, 50, 10, 25, 15])
+    #expect(rows[1]["sources"] == .array([.string("B")]))
+    #expect(ReferenceLevels.levels(days: Array(input.reversed()), names: [:]) == rows)
 }

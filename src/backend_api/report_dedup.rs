@@ -1,4 +1,4 @@
-use crate::{laboratory, laboratory_names, reports::ObservationPayload};
+use crate::{laboratory, laboratory_names, reports::ImportedBloodTestItem};
 use rust_decimal::Decimal;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -11,7 +11,7 @@ pub(crate) struct ResultKey {
 }
 
 pub(crate) fn result_key(
-    payload: &ObservationPayload,
+    payload: &ImportedBloodTestItem,
     metric_id: Option<&str>,
     document_date: Option<&str>,
 ) -> Option<ResultKey> {

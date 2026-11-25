@@ -1,5 +1,6 @@
 use crate::{
-    error::AppError, laboratory::CustomMetric, provider::Completion, reports::ObservationPayload,
+    error::AppError, laboratory::LlhBloodTestItem, provider::Completion,
+    reports::ImportedBloodTestItem,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ use std::{
 pub(crate) struct ExtractedPage {
     pub(crate) report_title: Option<String>,
     pub(crate) source_name: Option<String>,
-    pub(crate) observations: Vec<ObservationPayload>,
+    pub(crate) observations: Vec<ImportedBloodTestItem>,
     pub(crate) warnings: Vec<String>,
 }
 
@@ -21,7 +22,7 @@ pub(crate) struct ExtractedPage {
 #[serde(untagged)]
 enum ModelPage {
     Report(ExtractedPage),
-    Observations(Vec<ObservationPayload>),
+    Observations(Vec<ImportedBloodTestItem>),
 }
 
 impl ModelPage {
@@ -88,13 +89,13 @@ pub struct ExtractionResponse {
     pub prompt_version: String,
     pub content: String,
     pub raw_response_body: String,
-    pub observations: Vec<ObservationPayload>,
+    pub observations: Vec<ImportedBloodTestItem>,
     pub warnings: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct MetricCatalog {
-    pub metrics: Vec<CustomMetric>,
+    pub metrics: Vec<LlhBloodTestItem>,
     pub loinc_codes: BTreeMap<String, BTreeSet<String>>,
     pub browse_metric_index: BTreeMap<String, BTreeSet<String>>,
     pub printed_aliases: BTreeMap<String, String>,
@@ -107,10 +108,11 @@ pub(crate) async fn database_metrics(
     // Submitting a result writes the definition and its LOINC link together.
     let mut snapshot = database.pool.begin().await?;
     let metadata = crate::lab_metric_metadata::Metadata::load(&mut snapshot, user_id).await?;
-    let stored: Vec<CustomMetric> = sqlx::query_as(crate::database::queries::CUSTOM_LAB_METRICS)
-        .bind(user_id)
-        .fetch_all(&mut *snapshot)
-        .await?;
+    let stored: Vec<LlhBloodTestItem> =
+        sqlx::query_as(crate::database::queries::CUSTOM_LAB_METRICS)
+            .bind(user_id)
+            .fetch_all(&mut *snapshot)
+            .await?;
     snapshot.commit().await?;
     let mut loinc_codes = metadata.linked_codes_by_metric();
     let mut metrics: BTreeMap<_, _> = stored
@@ -151,7 +153,7 @@ pub(crate) async fn database_metrics(
             printed_aliases.insert(id.clone(), metric.name.into());
             metrics.insert(
                 id.clone(),
-                CustomMetric {
+                LlhBloodTestItem {
                     metric_id: id,
                     name,
                     standard_unit: metric.standard_unit.into(),
@@ -330,7 +332,7 @@ pub fn wrap_completion(
     reply: Completion,
     model: &str,
     page: i64,
-    catalog_metrics: &[CustomMetric],
+    catalog_metrics: &[LlhBloodTestItem],
 ) -> Result<Completion, AppError> {
     let parsed = serde_json::from_str::<serde_json::Value>(&reply.response_body).ok();
     let choice = parsed.as_ref().and_then(|v| v["choices"].get(0));

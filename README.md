@@ -1,5 +1,7 @@
 # Long Live Health
 
+血检项目与导入结果的术语和关联约束以[血检领域模型](docs/blood-test-items.md)为准。
+
 The product is named **Long Live Health**. The GitHub repository is `yzard/LongLiveHealth`; the working directory is `longlivehealth`. The new app uses the `dev.longlivehealth.ios` installation identity. Existing server accounts and health records are retained; install the new app and sign in again.
 
 开源、可自托管的 health data center（健康数据中心）。目标是读取不同设备和平台的可用数据，统一整合、保存与导出，并提供辅助分析。项目采用 [MIT 许可证](LICENSE)，完全没有硬件产品；没有公开接口、健康平台或文件导出通道的封闭设备不支持。

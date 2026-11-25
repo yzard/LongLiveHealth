@@ -22,7 +22,7 @@ struct HealthRecordHistoryView: View {
                     }
                 }
             }
-            if !historicalOnly { Section(uiText("About this metric")) { Text(definition["description"].stringValue) } }
+            if !historicalOnly { Section(uiText("About this metric")) { Text(uiLabel(MetricEducation.explanation(id: definition["kind"].stringValue, name: definition["title"].stringValue) ?? definition["description"].stringValue)) } }
             Section(uiText("Historical Values")) {
                 if let failure { Text(uiMessage(failure)).foregroundStyle(.secondary) }
                 ForEach(Array(HistoricalValue.newestFirst(records, timestamps: ["at"], dates: []).enumerated()), id: \.offset) { _, item in

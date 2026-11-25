@@ -38,7 +38,7 @@ mod transport;
 mod webgui;
 mod worker;
 
-pub fn observation_payload() -> longlivehealth::reports::ObservationPayload {
+pub fn observation_payload() -> longlivehealth::reports::ImportedBloodTestItem {
     serde_json::from_value(json!({"raw_name":"LDL Cholesterol","raw_result":"120","raw_unit":"mg/dL","reference_range":"<100","report_flag":"H",
         "sampled_at":"2026-08-01","metric_id":"ldl_cholesterol","source":{"page":1,"quote":"LDL Cholesterol 120 mg/dL","bounding_box":null},"notes":null})).unwrap()
 }
@@ -115,7 +115,7 @@ pub async fn seed_legacy_submitted_observation(
     user_id: &str,
     report_id: &str,
     source: Option<&str>,
-    payload: &longlivehealth::reports::ObservationPayload,
+    payload: &longlivehealth::reports::ImportedBloodTestItem,
 ) {
     assert!(payload.metric_id.is_none());
     let pool = sqlx::SqlitePool::connect_with(

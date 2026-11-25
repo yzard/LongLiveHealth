@@ -18,7 +18,7 @@ fn male() -> Profile {
 }
 
 #[test]
-fn total_vitamin_d_shows_one_guide_without_erasing_the_original_lab_interval() {
+fn daily_reference_levels_preserve_the_printed_interval_for_total_vitamin_d() {
     let row = json!({"source":"hospital","unit":"ng/mL","latest_value":25,"last_at":1767225600});
     let mut chart = json!({
         "points":[{
@@ -29,11 +29,9 @@ fn total_vitamin_d_shows_one_guide_without_erasing_the_original_lab_interval() {
     });
     reference_guides::annotate(&mut chart, "vitamin_d_25_oh_total", &male());
     let levels = &chart["chart_ranges"]["reference_days"][0]["reference_assessment"];
-    assert_eq!(levels["source"], "vitd");
-    assert_eq!(
-        levels["applicable_rule"]["bands"].as_array().unwrap().len(),
-        4
-    );
+    assert_eq!(levels["kind"], "report_reference");
+    assert_eq!(levels["lower"], 30.0);
+    assert_eq!(levels["upper"], 100.0);
     let original = &chart["chart_ranges"]["D"][0]["reference_assessment"];
     assert_eq!(original["kind"], "report_reference");
     assert_eq!(original["lower"], 30.0);

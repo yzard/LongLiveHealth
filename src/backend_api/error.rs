@@ -8,6 +8,8 @@ use serde::Serialize;
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("{0}")]
+    BloodTestAssociation(String),
+    #[error("{0}")]
     Invalid(&'static str),
     #[error("The LOINC association could not be verified")]
     LoincMapping(Box<crate::loinc::MappingFailure>),
@@ -64,7 +66,7 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let storage_failure = storage_failure(&self);
         let (status, code) = match &self {
-            Self::Invalid(_) | Self::LoincCodeConflict { .. } => {
+            Self::Invalid(_) | Self::BloodTestAssociation(_) | Self::LoincCodeConflict { .. } => {
                 (StatusCode::BAD_REQUEST, "invalid_request")
             }
             Self::LoincMapping(_) => (StatusCode::BAD_REQUEST, "loinc_mapping_unverified"),

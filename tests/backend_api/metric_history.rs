@@ -370,7 +370,7 @@ async fn conflicting_history_units_disable_the_chart_and_list_all_reported_units
         payload.raw_result = result.into();
         payload.raw_unit = unit.map(str::to_owned);
         payload.sampled_at = Some(format!("2026-08-{:02}", index + 1));
-        state
+        let submitted = state
             .database
             .submit_report_changes(
                 &alice.user_id,
@@ -386,8 +386,12 @@ async fn conflicting_history_units_disable_the_chart_and_list_all_reported_units
                     }],
                 },
             )
-            .await
-            .unwrap();
+            .await;
+        if index >= 4 {
+            assert!(submitted.is_err());
+        } else {
+            submitted.unwrap();
+        }
         histories.push(read(&state, &alice.user_id).await);
     }
     assert_eq!(histories[0]["points"], json!([]));
@@ -401,13 +405,10 @@ async fn conflicting_history_units_disable_the_chart_and_list_all_reported_units
             .is_empty()
     );
     let mixed = &histories[5];
-    assert_eq!(
-        mixed["chart_unit_conflict"],
-        json!(["U/L", "mg/dL", "mmol/L", "ng/dL"])
-    );
-    assert_eq!(mixed["chart_ranges"], json!({}));
+    assert_eq!(mixed["chart_unit_conflict"], json!([]));
+    assert!(!mixed["chart_ranges"]["D"].as_array().unwrap().is_empty());
     assert_eq!(mixed["points"].as_array().unwrap().len(), 2);
-    assert_eq!(mixed["records"].as_array().unwrap().len(), 6);
+    assert_eq!(mixed["records"].as_array().unwrap().len(), 4);
 }
 
 #[tokio::test]
@@ -1732,7 +1733,7 @@ async fn browse_hides_drafts_but_reports_keep_review_issues() {
         ));
     }
 
-    let mut payload: longlivehealth::reports::ObservationPayload =
+    let mut payload: longlivehealth::reports::ImportedBloodTestItem =
         serde_json::from_value(uncertain["payload"].clone()).unwrap();
     payload.metric_id = Some("tsh".into());
     let submitted = state

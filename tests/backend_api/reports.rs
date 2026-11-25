@@ -629,7 +629,6 @@ async fn submitted_units_share_scale_and_unknown_values_report_specific_reasons(
         ("100", "mg/dL"),
         ("<2.586", "mmol/L"),
         ("positive", "mg/dL"),
-        ("5", "unknown"),
     ];
     let observations = values
         .into_iter()
@@ -659,7 +658,7 @@ async fn submitted_units_share_scale_and_unknown_values_report_specific_reasons(
         )
         .await
         .unwrap();
-    assert_eq!(result["observations"].as_array().unwrap().len(), 5);
+    assert_eq!(result["observations"].as_array().unwrap().len(), 4);
     let derived = trends(
         &state.database,
         &user.user_id,
@@ -678,7 +677,7 @@ async fn submitted_units_share_scale_and_unknown_values_report_specific_reasons(
             .iter()
             .all(|point| point["value"] == "100" && point["reference"]["upper"] == "100")
     );
-    assert_eq!(derived["incomparable_count"], 2);
+    assert_eq!(derived["incomparable_count"], 1);
     assert_eq!(derived["special_points"][0]["kind"], "binary");
     assert_eq!(derived["special_points"][0]["lower"], "1");
     let reasons = derived["excluded"]
@@ -687,10 +686,7 @@ async fn submitted_units_share_scale_and_unknown_values_report_specific_reasons(
         .iter()
         .map(|row| row["reason"].as_str().unwrap())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(
-        reasons,
-        ["comparison", "unsupported_unit"].into_iter().collect()
-    );
+    assert_eq!(reasons, ["comparison"].into_iter().collect());
 }
 
 #[tokio::test]
@@ -1378,7 +1374,7 @@ async fn report_rows_explain_browse_blockers_and_distinguish_chart_only_issues()
             .unwrap()
             .is_empty()
     );
-    let mut corrected: longlivehealth::reports::ObservationPayload =
+    let mut corrected: longlivehealth::reports::ImportedBloodTestItem =
         serde_json::from_value(bad["payload"].clone()).unwrap();
     corrected.raw_unit = Some("g/dL (calc)".into());
     let fixed = state
@@ -1473,7 +1469,7 @@ async fn saving_mappings_keeps_ocr_evidence_and_rechecks_independent_report_issu
             .find(|row| row["payload"]["raw_name"] == name)
             .unwrap();
         let observation_id = row["observation_id"].as_str().unwrap().to_owned();
-        let mut payload: longlivehealth::reports::ObservationPayload =
+        let mut payload: longlivehealth::reports::ImportedBloodTestItem =
             serde_json::from_value(row["payload"].clone()).unwrap();
         payload.metric_id = Some(id.into());
         snapshot = state
