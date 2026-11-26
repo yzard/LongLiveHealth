@@ -34,25 +34,19 @@ export function detail(title, value) {
 export function table(headings, rows) {
   const wrap = el('div', null, 'table-wrap');
   const node = el('table');
-  const head = el('thead');
-  const tr = el('tr');
+  const header = node.createTHead().insertRow();
   for (const name of headings) {
     const cell = el('th', name);
     cell.scope = 'col';
-    tr.append(cell);
+    header.append(cell);
   }
-  head.append(tr);
-  const body = el('tbody');
+  const body = node.createTBody();
   for (const row of rows) {
-    const tr = el('tr');
+    const tr = body.insertRow();
     for (const value of row) {
-      const td = el('td');
-      td.append(value instanceof Node ? value : el('span', value ?? '—'));
-      tr.append(td);
+      tr.insertCell().append(value instanceof Node ? value : el('span', value ?? '—'));
     }
-    body.append(tr);
   }
-  node.append(head, body);
   wrap.append(node);
   return wrap;
 }

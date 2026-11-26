@@ -5,6 +5,7 @@ use axum::{
     routing::{MethodRouter, get},
 };
 
+const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src blob:; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'";
 
 fn asset(content_type: &'static str, bytes: &'static [u8]) -> MethodRouter<AppState> {
@@ -40,23 +41,14 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/assets/app.mjs",
-            asset(
-                "text/javascript; charset=utf-8",
-                include_bytes!("../frontend/app.mjs"),
-            ),
+            asset(JAVASCRIPT, include_bytes!("../frontend/app.mjs")),
         )
         .route(
             "/assets/client.mjs",
-            asset(
-                "text/javascript; charset=utf-8",
-                include_bytes!("../frontend/client.mjs"),
-            ),
+            asset(JAVASCRIPT, include_bytes!("../frontend/client.mjs")),
         )
         .route(
             "/assets/presentation.mjs",
-            asset(
-                "text/javascript; charset=utf-8",
-                include_bytes!("../frontend/presentation.mjs"),
-            ),
+            asset(JAVASCRIPT, include_bytes!("../frontend/presentation.mjs")),
         )
 }

@@ -32,10 +32,7 @@ export class Client {
   }
   async original(fileID, signal) {
     if (!fileID || !/^[a-zA-Z0-9-]+$/.test(fileID)) throw new Error('Invalid report identifier.');
-    const response = await this.request(`/api/v1/files/${encodeURIComponent(fileID)}/download`, {
-      method: 'GET', headers: {}, signal,
-    }, false);
-    const blob = await response.blob();
+    const blob = await this.#download(`files/${encodeURIComponent(fileID)}`, signal);
     if (!['image/png', 'image/jpeg', 'image/heic', 'image/heif', 'application/pdf'].includes(blob.type)) {
       throw new Error('This original format cannot be previewed.');
     }
@@ -43,9 +40,10 @@ export class Client {
   }
   async exportArchive(id, signal) {
     if (typeof id !== 'string' || !/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Invalid export identifier.');
-    const response = await this.request(`/api/v1/exports/${id}/download`, {
-      method: 'GET', headers: {}, signal,
-    }, false);
+    return this.#download(`exports/${id}`, signal);
+  }
+  async #download(resource, signal) {
+    const response = await this.request(`/api/v1/${resource}/download`, { method: 'GET', headers: {}, signal }, false);
     return response.blob();
   }
   async request(path, options, anonymous) {
@@ -57,9 +55,10 @@ export class Client {
     }
     const headers = { ...options.headers };
     if (!anonymous) headers.Authorization = `Bearer ${session.token}`;
+    const timeout = AbortSignal.timeout(60000);
     const response = await this.fetcher(path, {
       ...options, headers, cache: 'no-store', credentials: 'omit', redirect: 'error',
-      signal: AbortSignal.any([options.signal ?? new AbortController().signal, AbortSignal.timeout(60000)]),
+      signal: options.signal == null ? timeout : AbortSignal.any([options.signal, timeout]),
     });
     if (!response.ok) {
       if (response.status === 401 && !anonymous && this.session === session) {

@@ -41,11 +41,7 @@ function field(label, input) {
 }
 function select(options, selected) {
   const node = el('select');
-  for (const [value, name] of options) {
-    const option = el('option', name);
-    option.value = value;
-    node.append(option);
-  }
+  for (const [value, name] of options) node.add(new Option(name ?? '', String(value)));
   node.value = selected;
   return node;
 }
