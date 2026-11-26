@@ -127,9 +127,8 @@ impl Database {
             entries.push(json!({"record_id":row.record_id,"version":row.version,"at":row.start_at,"timezone":payload["payload"]["timezone"],"entry":payload["payload"]["entry"]}));
         }
         drop(rows);
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict("Archive changed; refresh the library"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh the library")
+            .await?;
         Ok(json!({"entries":entries,"data_revision":revision}))
     }
 }

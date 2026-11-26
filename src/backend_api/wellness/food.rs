@@ -242,9 +242,8 @@ impl Database {
                 ));
             }
         };
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict("Archive changed; review the portion"));
-        }
+        self.require_revision(user, revision, "Archive changed; review the portion")
+            .await?;
         Ok(
             json!({"food":name,"meal":request.meal,"nutrients":nutrients,"incomplete_nutrients":missing,"basis":request.basis,"source_snapshot":envelope["payload"]["entry"],"data_revision":revision,"note":"Review this calculated portion before saving a food log. Missing values remain unknown."}),
         )
@@ -299,9 +298,8 @@ impl Database {
         let conflict =
             goal.is_some_and(|first| applicable.iter().skip(1).any(|g| g["at"] == first["at"]));
         let summary = daily_nutrients(&records, if conflict { None } else { goal });
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict("Archive changed; refresh nutrition"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh nutrition")
+            .await?;
         Ok(
             json!({"date":request.date,"timezone":request.timezone,"nutrients":summary,"records":records,"goal":if conflict {None}else{goal},"goal_state":if conflict{"conflicting_goals"}else if goal.is_some(){"user_defined"}else{"not_set"},"data_revision":revision,"notes":["Totals cover recorded foods only. A complete set of nutrient values does not establish a fully logged day.","Targets are user-defined, not medical recommendations. Earlier goal records remain in the archive.","Amounts copied from food labels remain editable; the original portion snapshot stays attached."]}),
         )

@@ -202,11 +202,12 @@ impl Database {
             };
             windows.push(json!({"days":length,"complete_days":complete,"conflicting_days":conflicts,"inputs":inputs,"result":result}));
         }
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict(
-                "Archive changed; refresh the diet assessment",
-            ));
-        }
+        self.require_revision(
+            user,
+            revision,
+            "Archive changed; refresh the diet assessment",
+        )
+        .await?;
         Ok(
             json!({"date":request.date,"timezone":request.timezone,"windows":windows,"data_revision":revision,"algorithm_version":"hei-2020-nci-v1","notes":["Use confirmed full-day dietary equivalents for people aged two or older. Ordinary portion weights are not food-pattern equivalents.","Include legumes in both vegetable and protein totals under HEI-2020. Do not substitute total sugar for added sugar.","All days must be complete. Multi-day scoring sums inputs before calculating ratios. Conflicting assessments stop that window.","The score describes recorded diet composition. It does not estimate personal disease risk or lifespan."]}),
         )

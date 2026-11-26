@@ -21,6 +21,18 @@ impl Database {
             .await?
             .ok_or(AppError::NotFound)
     }
+    pub(crate) async fn require_revision(
+        &self,
+        user: &str,
+        expected: i64,
+        conflict: &'static str,
+    ) -> Result<(), AppError> {
+        if self.data_revision(user).await? != expected {
+            return Err(AppError::Conflict(conflict));
+        }
+        Ok(())
+    }
+
     pub async fn delete_report(
         &self,
         user_id: &str,

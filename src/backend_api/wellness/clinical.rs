@@ -105,9 +105,8 @@ impl Database {
             wbc_1000_ul: inputs["wbc"],
         };
         let value = model.calculate()?;
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict("Archive changed; calculate again"));
-        }
+        self.require_revision(user, revision, "Archive changed; calculate again")
+            .await?;
         Ok(
             json!({"state":"ready","value":value,"unit":"years","evidence_status":"research","algorithm_version":"clinical-phenoage-2019-correction-v1","conversion_version":crate::laboratory::CONVERSION_VERSION,"data_revision":revision,"computed_at":crate::authentication::now()?,"report_id":request.report_id,"sampled_at":collection,"age_at_collection_years":request.age_at_collection_years,"inputs":evidence,"model_inputs":model,"reference":"https://journals.plos.org/plosmedicine/article?id=10.1371/journal.pmed.1002760","limitations":"A fixed research model, not measured biological age, a diagnosis, or an aging-rate estimate. External performance varies by population and outcome."}),
         )

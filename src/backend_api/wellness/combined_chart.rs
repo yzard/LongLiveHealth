@@ -109,9 +109,8 @@ impl Database {
             sources.insert(source);
         }
         drop(stream);
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict("Archive changed; refresh the chart"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh the chart")
+            .await?;
         let mut components = Vec::new();
         for (kind, (period, daily)) in series {
             let mut ranges = period.finish();

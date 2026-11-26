@@ -125,9 +125,8 @@ impl Database {
             }
         }
         drop(stream);
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict("Archive changed; refresh the chart"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh the chart")
+            .await?;
         let mut chart_ranges = ranges.finish();
         chart_ranges["reference_days"] = daily.finish()["M"].take();
         Ok(
@@ -162,9 +161,8 @@ impl Database {
             let raw_value: Option<f64> = row.try_get("value")?;
             points.push(json!({"at":row.try_get::<f64,_>("at")?,"source":format!("{}:{}",platform,row.try_get::<String,_>("source_id")?),"record_id":row.try_get::<String,_>("record_id")?,"value":super::series::convert(&platform,&r.record_type,raw_unit.as_deref(),raw_value),"raw_value":raw_value,"raw_unit":raw_unit,"unit":unit}));
         }
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict("Archive changed; reload history"));
-        }
+        self.require_revision(user, revision, "Archive changed; reload history")
+            .await?;
         Ok(
             json!({"points":points,"next_offset":if more {Some(r.offset.checked_add(500).ok_or(AppError::Invalid("History offset is too large"))?)}else{None},"data_revision":revision}),
         )

@@ -752,6 +752,26 @@ impl Database {
             .read(&self.data_dir)
             .await
     }
+    pub(crate) async fn health_range(
+        &self,
+        user: &str,
+        kind: &str,
+        start: i64,
+        end: i64,
+    ) -> Result<Vec<StoredHealthRecord>, AppError> {
+        let rows = sqlx::query_as(queries::HEALTH_RANGE)
+            .bind(user)
+            .bind(kind)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&self.pool)
+            .await?;
+        if rows.len() > 50000 {
+            return Err(AppError::TooLarge);
+        }
+        Ok(rows)
+    }
+
     pub async fn aggregate_health(
         &self,
         user_id: &str,
@@ -781,16 +801,14 @@ impl Database {
             let exclusive = chunk_end
                 .succ_opt()
                 .ok_or(AppError::Invalid("Date overflow"))?;
-            let records = sqlx::query_as::<_, StoredHealthRecord>(queries::HEALTH_RANGE)
-                .bind(user_id)
-                .bind(&request.record_type)
-                .bind(day_boundary(timezone, cursor)?)
-                .bind(day_boundary(timezone, exclusive)?)
-                .fetch_all(&self.pool)
+            let records = self
+                .health_range(
+                    user_id,
+                    &request.record_type,
+                    day_boundary(timezone, cursor)?,
+                    day_boundary(timezone, exclusive)?,
+                )
                 .await?;
-            if records.len() > 50000 {
-                return Err(AppError::TooLarge);
-            }
             let kind = request.record_type.clone();
             let result = self
                 .cpu
@@ -817,11 +835,12 @@ impl Database {
             }
             cursor = exclusive;
         }
-        if revision != self.data_revision(user_id).await? {
-            return Err(AppError::Conflict(
-                "Archive changed; refresh daily aggregates",
-            ));
-        }
+        self.require_revision(
+            user_id,
+            revision,
+            "Archive changed; refresh daily aggregates",
+        )
+        .await?;
         Ok(
             json!({"days":days,"combined_days":combined_days,"timezone":timezone.name(),"algorithm_version":ALGORITHM_VERSION,"source_policy":"separate_sources_no_cross_source_sum","computed_at":now()?,"data_revision":revision}),
         )

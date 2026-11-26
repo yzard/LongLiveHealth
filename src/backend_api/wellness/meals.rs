@@ -55,9 +55,8 @@ impl Database {
             .wellness_entries(user, request.start_at, request.end_at, Some("meal_plan"))
             .await?;
         let groceries = shopping(&entries)?;
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict("Archive changed; refresh meal plans"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh meal plans")
+            .await?;
         Ok(
             json!({"plans":entries,"shopping":groceries,"data_revision":revision,"algorithm_version":"meal-plan-v1","notes":["Planned food does not count as consumed food. Record actual portions separately.","Shopping quantities use the recipe snapshot and planned servings. Sources and different nutrient snapshots remain separate.","The list does not subtract pantry stock or infer package sizes."]}),
         )

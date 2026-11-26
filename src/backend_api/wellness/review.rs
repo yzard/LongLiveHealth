@@ -109,9 +109,8 @@ impl Database {
                 .collect();
             days.push(json!({"date":date,"kind":kind,"record_count":records.len(),"totals":totals,"inputs":evidence}));
         }
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict("Archive changed; refresh the review"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh the review")
+            .await?;
         Ok(
             json!({"start_at":request.start_at,"end_at":request.end_at,"timezone":request.timezone,"days":days,"training":training,"measurements":measurements,"strength_bests":best.into_values().collect::<Vec<_>>(),"source":"manual:longlivehealth","data_revision":revision,"algorithm_version":"manual-review-v1","computed_at":now()?,"evidence_status":"descriptive","notes":["Totals include recorded entries only. Complete fields do not establish that a day is fully logged.","Days with no records are absent, not zero. Device estimates are not added to manual totals.","Strength bests are the largest recorded external weight at each exercise and repetition count within this window. They are not predicted one-repetition maxima.","Blood pressure values remain paired. Cycle dates are observations, not fertility predictions."]}),
         )

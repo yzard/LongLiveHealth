@@ -39,11 +39,8 @@ impl Database {
             .into_iter()
             .filter(|v| matches!(v["entry"]["kind"].as_str(), Some("nutrition" | "training")))
             .collect();
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict(
-                "Archive changed; refresh meal alignment",
-            ));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh meal alignment")
+            .await?;
         Ok(
             json!({"series":series,"events":events,"data_revision":revision,"algorithm_version":"meal-glucose-alignment-v1","evidence_status":"descriptive","notes":["Events and source measurements share a time axis. Temporal proximity does not establish a food effect.","Sources remain separate. Measurements do not establish that a source is a continuous glucose monitor.","Missing meals, exercise, illness, medication and sensor gaps can affect interpretation. No meal ranking or glucose prediction is generated."]}),
         )

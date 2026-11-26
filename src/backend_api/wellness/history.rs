@@ -81,9 +81,8 @@ impl Database {
                 cursor = end.succ_opt().ok_or(AppError::Internal)?;
             }
         }
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict("Archive changed; refresh history"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh history")
+            .await?;
         let mut result = super::select_metric(
             &request.record_type,
             &end_date.to_string(),

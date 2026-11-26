@@ -1,9 +1,5 @@
 //! Session summaries preserve observed sleep, awake, and in-bed intervals separately.
-use crate::{
-    database::{Database, queries},
-    error::AppError,
-    health::StoredHealthRecord,
-};
+use crate::{database::Database, error::AppError, health::StoredHealthRecord};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -163,16 +159,9 @@ impl Database {
             .parse::<chrono_tz::Tz>()
             .map_err(|_| AppError::Invalid("Unknown IANA timezone"))?;
         let revision = self.data_revision(user).await?;
-        let rows: Vec<StoredHealthRecord> = sqlx::query_as(queries::HEALTH_RANGE)
-            .bind(user)
-            .bind("sleep")
-            .bind(request.start_at)
-            .bind(request.end_at)
-            .fetch_all(&self.pool)
+        let rows = self
+            .health_range(user, "sleep", request.start_at, request.end_at)
             .await?;
-        if rows.len() > 50000 {
-            return Err(AppError::TooLarge);
-        }
         let annotations = self
             .wellness_entries(
                 user,
@@ -192,11 +181,8 @@ impl Database {
                 Ok(result)
             })
             .await?;
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict(
-                "Archive changed; refresh sleep sessions",
-            ));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh sleep sessions")
+            .await?;
         result["data_revision"] = json!(revision);
         result["computed_at"] = json!(crate::authentication::now()?);
         Ok(result)

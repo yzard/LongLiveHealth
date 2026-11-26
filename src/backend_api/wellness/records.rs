@@ -142,9 +142,8 @@ impl Database {
             let items:Vec<_>=rows.into_iter().map(|r|json!({"record_id":id,"record_type":r.get::<String,_>("record_type"),"version":r.get::<i64,_>("version"),"at":r.get::<i64,_>("start_at"),"value":r.get::<Option<f64>,_>("value"),"unit":r.get::<Option<String>,_>("unit")})).collect();
             related.push(json!({"record_id":id,"state":if items.is_empty(){"missing"}else{"source_record"},"records":items}));
         }
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict("Archive changed; refresh the record"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh the record")
+            .await?;
         result["related"] = json!(related);
         result["record_id"] = json!(record_id);
         result["data_revision"] = json!(revision);

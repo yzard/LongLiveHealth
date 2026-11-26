@@ -171,9 +171,8 @@ impl Database {
             }),
             timezone,
         );
-        if revision != self.data_revision(user).await? {
-            return Err(AppError::Conflict("Archive changed; refresh the series"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh the series")
+            .await?;
         Ok(
             json!({"chart_ranges":chart_ranges,"record_type":request.record_type,"unit":unit,"start_at":request.start_at,"end_at":request.end_at,"sources":sources,"data_revision":revision,"computed_at":now()?,"algorithm_version":"device-series-v1","evidence_status":"descriptive","parameters":{"maximum_gap_seconds":request.maximum_gap_seconds,"interpolation":"left_hold_between_samples_within_gap","glucose_range_mg_dl":[70,180]},"notes":["Sources are not combined. Invalid units and duplicate timestamps stop glucose summaries.","Coverage describes recorded intervals. It does not establish that the source is a continuous glucose monitor.","The last sample has no inferred duration. Sparse laboratory and finger-stick values do not describe a full day.","Glucose ranges describe these records and are not personal treatment targets."]}),
         )

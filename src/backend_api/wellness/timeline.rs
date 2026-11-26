@@ -73,9 +73,8 @@ impl Database {
             });
             events.push(json!({"at":at,"key":key,"record_id":row.get::<String,_>("record_id"),"record_type":row.get::<String,_>("record_type"),"source":row.get::<String,_>("source"),"version":row.get::<i64,_>("version"),"time_semantics":row.get::<String,_>("time_semantics")}));
         }
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict("Archive changed; restart the timeline"));
-        }
+        self.require_revision(user, revision, "Archive changed; restart the timeline")
+            .await?;
         Ok(
             json!({"events":events,"next_cursor":if more {next} else {None},"data_revision":revision,"start_at":request.start_at,"end_at":request.end_at,"scope":"reports_uploaded_and_sleep_workout_manual_events","notes":["Report times are upload times, not specimen collection times.","Sleep stages are original intervals, not separate nights. Device measurements are available in Device trends."]}),
         )

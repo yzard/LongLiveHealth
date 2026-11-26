@@ -1,11 +1,6 @@
 //! SRI uses only explicit sleep or wake states on a fixed one-minute UTC grid.
 use super::sleep::SleepRequest;
-use crate::{
-    authentication::now,
-    database::{Database, queries},
-    error::AppError,
-    health::StoredHealthRecord,
-};
+use crate::{authentication::now, database::Database, error::AppError, health::StoredHealthRecord};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 impl Database {
@@ -25,25 +20,15 @@ impl Database {
             ));
         }
         let revision = self.data_revision(user).await?;
-        let rows: Vec<StoredHealthRecord> = sqlx::query_as(queries::HEALTH_RANGE)
-            .bind(user)
-            .bind("sleep")
-            .bind(request.start_at)
-            .bind(request.end_at)
-            .fetch_all(&self.pool)
+        let rows = self
+            .health_range(user, "sleep", request.start_at, request.end_at)
             .await?;
-        if rows.len() > 50000 {
-            return Err(AppError::TooLarge);
-        }
         let mut result = self
             .cpu
             .run(move || summarize_regularity(rows, request.start_at, request.end_at))
             .await?;
-        if self.data_revision(user).await? != revision {
-            return Err(AppError::Conflict(
-                "Archive changed; refresh sleep regularity",
-            ));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh sleep regularity")
+            .await?;
         result["data_revision"] = json!(revision);
         result["computed_at"] = json!(now()?);
         Ok(result)
