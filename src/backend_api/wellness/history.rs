@@ -65,16 +65,10 @@ impl Database {
                     }))
                     .ok_or(AppError::Internal)?
                     .min(end_date);
-                let result = self
+                let mut result = self
                     .daily_period(user, &request.record_type, cursor, end, &request.timezone)
                     .await?;
-                days.extend(
-                    result["days"]
-                        .as_array()
-                        .ok_or(AppError::Internal)?
-                        .iter()
-                        .cloned(),
-                );
+                days.append(result["days"].as_array_mut().ok_or(AppError::Internal)?);
                 if days.len() > 100000 {
                     return Err(AppError::TooLarge);
                 }

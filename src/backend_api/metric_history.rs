@@ -55,7 +55,7 @@ pub async fn history(
             crate::laboratory::metric_definition(&request.metric_id).ok_or(AppError::NotFound)?;
         Some(serde_json::to_value(metric)?)
     };
-    let report_history = crate::reports::trends(
+    let mut report_history = crate::reports::trends(
         database,
         user_id,
         TrendRequest {
@@ -74,43 +74,38 @@ pub async fn history(
         })
         .ok_or(AppError::NotFound)?;
     metadata.apply_name(&mut definition);
-    let mut points = report_history["points"]
-        .as_array()
-        .cloned()
-        .ok_or(AppError::Internal)?;
-    let mut report_records = report_history["records"]
-        .as_array()
-        .cloned()
-        .ok_or(AppError::Internal)?;
-    let mut special = report_history["special_points"]
-        .as_array()
-        .cloned()
-        .ok_or(AppError::Internal)?;
+    let mut take_rows = |key: &str| {
+        report_history
+            .get_mut(key)
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+            .ok_or(AppError::Internal)
+    };
+    let mut points = take_rows("points")?;
+    let mut report_records = take_rows("records")?;
+    let mut special = take_rows("special_points")?;
     let mut sources = BTreeMap::new();
     for point in points
         .iter_mut()
         .chain(report_records.iter_mut())
         .chain(special.iter_mut())
     {
-        let report_id = point["report_id"]
-            .as_str()
-            .ok_or(AppError::Internal)?
-            .to_owned();
-        if !sources.contains_key(&report_id) {
-            let report = database.report_summary(user_id, &report_id).await?;
+        let report_id = point["report_id"].as_str().ok_or(AppError::Internal)?;
+        if !sources.contains_key(report_id) {
+            let report = database.report_summary(user_id, report_id).await?;
             let context: Value = serde_json::from_str(&report.context_json)?;
             let name = context["source_name"]
                 .as_str()
                 .map(str::trim)
                 .filter(|name| !name.is_empty());
-            let source_id = crate::sources::report_key(name, &report_id);
+            let source_id = crate::sources::report_key(name, report_id);
             let source_name = name.unwrap_or(&report.original_name).to_owned();
             sources.insert(
-                report_id.clone(),
+                report_id.to_owned(),
                 (source_id, source_name, report.original_name),
             );
         }
-        let (source_id, source_name, filename) = &sources[&report_id];
+        let (source_id, source_name, filename) = &sources[report_id];
         point["point_id"] = json!(format!(
             "report:{}",
             point["observation_id"].as_str().ok_or(AppError::Internal)?
@@ -161,10 +156,7 @@ pub async fn history(
         },
     )
     .await?;
-    let mut excluded = report_history["excluded"]
-        .as_array()
-        .cloned()
-        .ok_or(AppError::Internal)?;
+    let mut excluded = take_rows("excluded")?;
     database.cpu.run(move || {
         let group = crate::clinical_labs::groups(&health).remove(&request.metric_id);
         metadata.apply_loinc(&mut definition, group.as_ref().map(|group| &group.loinc_codes));

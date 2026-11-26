@@ -810,25 +810,17 @@ impl Database {
                 )
                 .await?;
             let kind = request.record_type.clone();
-            let result = self
+            let mut result = self
                 .cpu
                 .run_interactive(move || {
                     aggregate_records(records, &kind, cursor, chunk_end, timezone)
                 })
                 .await?;
-            days.extend(
-                result["days"]
-                    .as_array()
-                    .ok_or(AppError::Internal)?
-                    .iter()
-                    .cloned(),
-            );
-            combined_days.extend(
+            days.append(result["days"].as_array_mut().ok_or(AppError::Internal)?);
+            combined_days.append(
                 result["combined_days"]
-                    .as_array()
-                    .ok_or(AppError::Internal)?
-                    .iter()
-                    .cloned(),
+                    .as_array_mut()
+                    .ok_or(AppError::Internal)?,
             );
             if days.len() > 10000 {
                 return Err(AppError::TooLarge);
