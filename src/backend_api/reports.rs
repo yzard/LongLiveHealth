@@ -519,10 +519,7 @@ impl StoredObservation {
         let mut payload: ImportedBloodTestItem = serde_json::from_str(&self.payload_json)?;
         let context: Value = serde_json::from_str(&self.context_json)?;
         let code = payload.mapping_loinc();
-        let learned = code
-            .and_then(|code| metadata.links.get(code))
-            .map(String::as_str);
-        let linked = code.and_then(crate::laboratory::loinc_metric).or(learned);
+        let linked = code.and_then(|code| metadata.linked_metric(code));
         let native = code.and_then(|code| native_links.get(code));
         let linked_candidate = linked.or_else(|| {
             native
@@ -616,11 +613,17 @@ impl StoredObservation {
                 message: "A metric with this name and unit already exists. Select it or change the new definition.".into(),
             });
         }
+        let account_name = |id: &str| {
+            metadata.aliases.get(id).map(String::as_str).or_else(|| {
+                custom_metrics
+                    .iter()
+                    .find(|metric| metric.metric_id == id)
+                    .map(|metric| metric.name.as_str())
+            })
+        };
         if conflict && let Some(code) = payload.mapping_loinc() {
             let message = linked_candidate
-                .map(|id| metadata.aliases.get(id).map(String::as_str)
-                    .or_else(|| custom_metrics.iter().find(|metric| metric.metric_id == id).map(|metric| metric.name.as_str()))
-                    .unwrap_or_else(|| crate::laboratory::display_name(id, Some(id))))
+                .map(|id| account_name(id).unwrap_or_else(|| crate::laboratory::display_name(id, Some(id))))
                 .map_or_else(
                     || "This LOINC is used by multiple Apple Health metrics. Check the printed code and metric mapping.".into(),
                     |name| format!("This LOINC is already linked to {name}. Check the printed code and metric mapping."),
@@ -661,16 +664,7 @@ impl StoredObservation {
             };
         let (printed_name, lab_test_code) = crate::laboratory::split_test_code(&payload.raw_name);
         let ocr_suggestion_name = payload.ocr_metric_candidate.as_deref().and_then(|id| {
-            metadata
-                .aliases
-                .get(id)
-                .map(String::as_str)
-                .or_else(|| {
-                    custom_metrics
-                        .iter()
-                        .find(|metric| metric.metric_id == id)
-                        .map(|metric| metric.name.as_str())
-                })
+            account_name(id)
                 .or_else(|| crate::laboratory::metric_definition(id).map(|metric| metric.name))
                 .map(str::to_owned)
         });
@@ -682,11 +676,7 @@ impl StoredObservation {
             .filter(|name| !name.is_empty())
             .unwrap_or(printed_name);
         let display_name = saved_metric.map_or(draft_name, |id| {
-            metadata
-                .aliases
-                .get(id)
-                .map(String::as_str)
-                .or_else(|| custom.map(|metric| metric.name.as_str()))
+            account_name(id)
                 .unwrap_or_else(|| crate::laboratory::display_name(printed_name, Some(id)))
         });
         let reported_metric_id = reported_metric_id.filter(|_| resolved_metric_id.is_none());
@@ -1465,9 +1455,7 @@ impl Database {
                             definition_code.map(str::to_owned),
                         );
                         let existing = created_definitions.get(&key).map(String::as_str);
-                        let linked = code.and_then(crate::laboratory::loinc_metric).or_else(|| {
-                            code.and_then(|code| metadata.links.get(code).map(String::as_str))
-                        });
+                        let linked = code.and_then(|code| metadata.linked_metric(code));
                         let preview = crate::laboratory::interpret_metric(
                             &observation.payload,
                             None,
@@ -1562,7 +1550,7 @@ impl Database {
                 {
                     let target = lab_metric_metadata::LinkTarget {
                         id: &id,
-                        standard_unit: crate::laboratory::metric_standard_unit(&id, metric),
+                        standard_unit,
                         is_new: new_definition,
                     };
                     if lab_metric_metadata::link_submitted(
@@ -2028,10 +2016,10 @@ impl Database {
                     })
                     .collect::<Result<Vec<_>, AppError>>()?;
                 if include_suggestions {
-                    let active: Vec<_> = observations.iter_mut().collect();
-                    let warnings =
-                        crate::laboratory::subcount_warnings(active.iter().map(|row| &row.payload));
-                    for (row, warning) in active.into_iter().zip(warnings) {
+                    let warnings = crate::laboratory::subcount_warnings(
+                        observations.iter().map(|row| &row.payload),
+                    );
+                    for (row, warning) in observations.iter_mut().zip(warnings) {
                         if let Some(message) = warning {
                             row.browse_issues.push(BrowseIssue {
                                 code: "inconsistent_subcount",
@@ -2072,19 +2060,17 @@ impl Database {
                 let Some(code) = row.payload.submission_loinc() else {
                     continue;
                 };
+                if row
+                    .browse_issues
+                    .iter()
+                    .any(|issue| issue.code == "loinc_metric_conflict")
+                {
+                    continue;
+                }
                 let existing = metadata.codes_for_metric(
                     id,
                     lab_metric_metadata::native_codes_for_metric(&native_links, id),
                 );
-                if existing.is_empty()
-                    || existing.contains(code)
-                    || row
-                        .browse_issues
-                        .iter()
-                        .any(|issue| issue.code == "loinc_metric_conflict")
-                {
-                    continue;
-                }
                 let custom = custom_metrics.iter().find(|metric| metric.metric_id == id);
                 let standard_unit = crate::laboratory::metric_standard_unit(id, custom);
                 if let Err(error) = crate::loinc::validate_association(

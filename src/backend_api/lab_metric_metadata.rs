@@ -66,6 +66,10 @@ impl Metadata {
             })
     }
 
+    pub fn linked_metric(&self, code: &str) -> Option<&str> {
+        loinc_metric(code).or_else(|| self.links.get(code).map(String::as_str))
+    }
+
     pub fn report_suggestion<'a>(
         &'a self,
         payload: &ImportedBloodTestItem,
@@ -73,7 +77,7 @@ impl Metadata {
         report_id: &str,
     ) -> Option<&'a str> {
         let code = test_code(payload);
-        if code.is_some_and(|code| loinc_metric(code).is_some() || self.links.contains_key(code)) {
+        if code.and_then(|code| self.linked_metric(code)).is_some() {
             return None;
         }
         let identity = crate::reports::reported_identity(payload, source, report_id);
@@ -230,7 +234,7 @@ pub(crate) async fn link_submitted(
         is_new,
     } = target;
     let existing = metadata.codes_for_metric(id, native_codes_for_metric(native_links, id));
-    let bound = loinc_metric(code).or_else(|| metadata.links.get(code).map(String::as_str));
+    let bound = metadata.linked_metric(code);
     if bound == Some(id) {
         return Ok(false);
     }
