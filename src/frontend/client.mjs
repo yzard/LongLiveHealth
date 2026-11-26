@@ -1,9 +1,12 @@
-const READ_ACTIONS = new Set([
-  'user/get', 'server/status', 'reports/list', 'reports/get', 'reports/input/get',
-  'reports/extraction/get', 'metrics/list', 'browse/catalog', 'wellness/chart',
-  'wellness/review', 'wellness/timeline', 'wellness/sleep/regularity', 'wellness/preferences/get', 'wellness/import/list', 'wellness/sleep', 'wellness/entries/list', 'wellness/sources', 'exports/list', 'health/coverage', 'analysis/list', 'analysis/get',
+const ACTIONS = new Set([
+  'session/login', 'session/logout', 'user/password/change', 'server/status',
+  'reports/list', 'reports/get', 'reports/input/get', 'reports/extraction/get',
+  'browse/catalog', 'wellness/chart', 'wellness/review', 'wellness/timeline',
+  'wellness/sleep', 'wellness/sleep/regularity', 'wellness/preferences/get', 'wellness/preferences/save',
+  'wellness/entries/list', 'wellness/entries/save', 'wellness/entries/delete', 'wellness/sources',
+  'wellness/import/list', 'wellness/import/delete', 'wellness/import/fit', 'wellness/import/tcx', 'wellness/import/gpx',
+  'exports/list', 'exports/create', 'health/coverage', 'analysis/list', 'analysis/get', 'analysis/create', 'analysis/retry',
 ]);
-const ACTIONS = new Set([...READ_ACTIONS, 'session/login', 'session/logout', 'analysis/create', 'analysis/retry', 'exports/create', 'exports/delete', 'wellness/preferences/save', 'wellness/import/delete', 'wellness/import/fit', 'wellness/import/tcx', 'wellness/import/gpx', 'wellness/entries/save', 'wellness/entries/delete']);
 
 export class APIError extends Error {
   constructor(message, status) {

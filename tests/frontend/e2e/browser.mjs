@@ -28,12 +28,12 @@ try {
   page.on('request', request => {
     if (/\/api\/v1\/(files\/upload|reports\/review|health\/(connect|sync)|user\/delete|reports\/delete)/.test(request.url())) forbidden.push(request.url());
   });
-  const login = async () => {
-    await page.getByLabel('Username', { exact: true }).fill(username);
-    await page.getByLabel('Password', { exact: true }).fill(password);
+  const login = async (user = username, secret = password) => {
+    await page.getByLabel('Username', { exact: true }).fill(user);
+    await page.getByLabel('Password', { exact: true }).fill(secret);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByRole('navigation').waitFor();
-    await page.getByRole('navigation').getByRole('link', { name: /Archive/ }).click();
+    await page.getByRole('navigation').getByRole('link', { name: /Blood Work/ }).click();
     await page.getByRole('heading', { name: 'Report library' }).waitFor();
   };
   const nav = async name => {
@@ -63,15 +63,29 @@ try {
   };
   await page.goto(origin);
   await screenshot('login-desktop.png');
+  // The disposable server creates this bootstrap account on first start.
+  await page.getByLabel('Username', { exact: true }).fill('admin');
+  await page.getByLabel('Password', { exact: true }).fill('admin');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.getByLabel('Current password').fill('admin');
+  const replacement = crypto.randomUUID();
+  await page.getByLabel('New password (at least 12 characters)').fill(replacement);
+  await page.getByLabel('Confirm new password').fill(replacement);
+  await page.getByRole('button', { name: 'Change password and sign out' }).click();
+  await login('admin', replacement);
+  await page.getByText('No reports yet.', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('heading', { name: 'Your connection' }).waitFor();
+  await page.getByRole('button', { name: 'Sign out' }).click();
   await login();
   await page.getByRole('link', { name: /synthetic.png/ }).click();
-  await page.getByRole('heading', { name: 'Synthetic LDL' }).waitFor();
+  await page.getByRole('heading', { name: 'LDL cholesterol' }).waitFor();
   assert.ok(await page.getByText('Standardized: 120 mg/dL', { exact: true }).isVisible());
   await openOriginal();
   await page.waitForFunction(() => { const image = document.querySelector('dialog img'); return image?.complete && image.naturalWidth > 0; });
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Show revision history' }).click();
-  await page.getByText('Observation revisions', { exact: true }).waitFor();
+  await page.getByText('Structured result and provenance', { exact: true }).click();
+  await page.getByText(/"raw_result": "120"/).waitFor();
   await page.goto(`${origin}/#reports/${pdfID}`);
   await page.getByRole('heading', { name: 'text.pdf', exact: true }).waitFor();
   await openOriginal();
@@ -81,13 +95,14 @@ try {
   await page.goto(`${origin}/#health`);
   await page.getByRole('heading', { name: 'Sync coverage', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Browse measurements', exact: true }).waitFor();
-  assert.ok(await page.getByText('apple_health:synthetic-watch', { exact: true }).first().isVisible());
-  await page.getByText(/apple_health · resting_heart_rate/).click();
-  assert.ok(await page.getByText(/"record_id": "browser-sample"/).isVisible());
+  await page.getByRole('cell', { name: 'resting_heart_rate', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Browse measurements' }).click();
+  await page.getByLabel('Measurement').selectOption('heart_rate');
+  await page.locator('[data-source-key="apple_health:synthetic-watch"]').first().waitFor();
   await screenshot('health-desktop.png');
   await page.goto(`${origin}/#timeline`);
   await page.getByRole('heading', { name: 'Last 7 days', exact: true }).waitFor();
-  await page.getByText(/report_upload · revision/).first().waitFor();
+  await page.getByText(/revision .*Uploaded/).first().waitFor();
   await page.goto(`${origin}/#sleep`);
   await page.getByText('1 hours asleep', { exact: true }).waitFor();
   await page.getByText('Confirm classification or correct your sleep estimate', { exact: true }).click();
@@ -104,9 +119,10 @@ try {
   await page.getByText('No entries in this range.', { exact: true }).waitFor();
   await page.goto(`${origin}/#entries`);
   await page.getByLabel('Log type', { exact: true }).selectOption('training');
-  await page.getByLabel('Observed at', { exact: true }).fill('2026-10-05T10:00');
-  await page.getByLabel('Session ended at', { exact: true }).fill('2026-10-05T10:45');
-  await page.getByLabel('Effort answered at (required with CR10)', { exact: true }).fill('2026-10-05T11:15');
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  await page.getByLabel('Observed at', { exact: true }).fill(`${yesterday}T10:00`);
+  await page.getByLabel('Session ended at', { exact: true }).fill(`${yesterday}T10:45`);
+  await page.getByLabel('Effort answered at (required with CR10)', { exact: true }).fill(`${yesterday}T11:15`);
   await page.getByLabel('Paused minutes (enter 0 if none)', { exact: true }).fill('0');
   await page.getByLabel('Activity', { exact: true }).fill('Synthetic strength');
   await page.getByLabel('Duration (minutes)', { exact: true }).fill('45');
@@ -121,7 +137,7 @@ try {
   await screenshot('training-log-desktop.png');
   await page.goto(`${origin}/#review`);
   await page.getByRole('heading', { name: 'Recorded strength bests in this window', exact: true }).waitFor();
-  await page.getByRole('cell', { name: '360 AU', exact: true }).waitFor();
+  await page.getByRole('row', { name: /^7 days / }).getByRole('cell', { name: '360 AU', exact: true }).waitFor();
   await screenshot('log-review-desktop.png');
   await page.getByRole('button', { name: 'Record or edit a log', exact: true }).click();
   await page.getByText('Session load: 360 AU', { exact: true }).waitFor();
@@ -230,8 +246,12 @@ try {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.equal(await page.locator('input[type=file]').count(), 0);
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+  const pendingRead = new Promise(resolve => page.route('**/api/v1/reports/list', resolve, { times: 1 }));
+  await page.getByRole('navigation').getByRole('link', { name: /Blood Work/ }).click();
+  const pendingRoute = await pendingRead;
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  await pendingRoute.abort();
   await screenshot('login-mobile.png');
   await login();
   await page.route('**/api/v1/reports/get', route => route.fulfill({ status: 401, json: { error: { message: 'Synthetic revoked session' } } }));

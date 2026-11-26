@@ -110,3 +110,15 @@ test('source views and exports retain same-origin authorization and reject inval
     assert.equal(options.redirect, 'error');
   }
 });
+
+test('initial password rotation sends one authenticated request', async () => {
+  const calls = [];
+  const client = new Client(async (url, options) => {
+    calls.push([url, options.headers.Authorization, JSON.parse(options.body)]);
+    return Response.json({ changed: true, sessions_revoked: true });
+  }, () => {});
+  client.session = session('bootstrap');
+  const change = { current_password: 'initial', new_password: 'replacement-password' };
+  assert.deepEqual(await client.post('user/password/change', change), { changed: true, sessions_revoked: true });
+  assert.deepEqual(calls, [['/api/v1/user/password/change', 'Bearer bootstrap', change]]);
+});

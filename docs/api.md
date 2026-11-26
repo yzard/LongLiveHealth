@@ -4,7 +4,7 @@
 
 前缀 `/api/v1/`；除下载 GET 外均 POST。JSON 为 snake_case。`server/status`、`session/login` 无需会话；`session/refresh`、`session/revoke` 验证请求体中的续期凭据，其余需 `Authorization: Bearer <token>`。未列出的字段不接受，不能传 user_id。ISO 日期支持 `YYYY-MM-DD` 或带时区 RFC3339，健康明细时间为 Unix 整数秒；iPhone payload 同时保存原始小数秒。
 
-API 同时通过 `GET /` 和固定 `/assets/{app.css,app.mjs,client.mjs,presentation.mjs}` 提供嵌入式 Web GUI；这些页面资源公开，数据读取继续使用上述认证。未知路由仍返回 JSON 404，不用网页覆盖 API 错误。[网页范围](runbooks/webgui.md)限定为浏览与现有血脂 AI 预设，导入和健康平台读写由移动端承担。
+API 同时通过 `GET /` 和固定 `/assets/{app.css,app.mjs,client.mjs,presentation.mjs}` 提供嵌入式 Web GUI；这些页面资源公开，数据读取继续使用上述认证。未知路由仍返回 JSON 404，不用网页覆盖 API 错误。[网页范围](runbooks/webgui.md)包括报告浏览、测量趋势、日志编辑、活动导入、导出和血脂分析。移动端负责导入化验报告和健康平台同步。
 
 Android 安装包通过公开的 `GET /longlivehealth.apk` 下载（旧路径 `/downloads/longlivehealth.apk` 保留为别名）。文件来自后端 Docker 镜像中的固定 APK，不读取用户数据目录；响应包含 APK MIME 类型、文件长度和下载文件名。APK 不包含用户名、密码或登录会话。
 

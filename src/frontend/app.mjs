@@ -70,7 +70,9 @@ function actionButton(text, work, className) {
   return node;
 }
 async function post(path, body) {
-  const result = await client.post(path, body, controller.signal);
+  const signal = controller.signal;
+  const result = await client.post(path, body, signal);
+  signal.throwIfAborted();
   if (path === 'wellness/preferences/get' || path === 'wellness/preferences/save') {
     if (result.version >= sourcePreferences.version) {
       sourcePreferences = result;
@@ -200,25 +202,25 @@ function showShell() {
   navigate();
 }
 
-const titles = {
-  review: ['Log review', 'Recorded training, nutrition and body measurements.'],
-  timeline: ['Timeline', 'Archived events, with their source and revision.'],
-  series: ['Device trends', 'Measurements remain separate for each source.'],
-  sleep: ['Sleep', 'Observed sessions and source stage intervals.'],
-  entries: ['Daily logs', 'Your own observations, meals and training.'],
-  data: ['Data', 'Manage sources and take your archive with you.'],
-  reports: ['Archive', 'The original evidence, always within reach.'],
-  health: ['Health', 'The details your mobile devices have synced.'],
-  insights: ['Insights', 'A focused review, grounded in your archived data.'],
-  settings: ['Settings', 'Your connection and available services.'],
+const views = {
+  review: ['Log review', 'Recorded training, nutrition and body measurements.', reviewView],
+  timeline: ['Timeline', 'Archived events, with their source and revision.', timelineView],
+  series: ['Device trends', 'Measurements remain separate for each source.', seriesView],
+  sleep: ['Sleep', 'Observed sessions and source stage intervals.', sleepView],
+  entries: ['Daily logs', 'Your own observations, meals and training.', entriesView],
+  data: ['Data', 'Manage sources and take your archive with you.', dataView],
+  reports: ['Blood Work', 'The original evidence, always within reach.', id => id ? reportView(id) : reportsView()],
+  health: ['Health', 'The details your mobile devices have synced.', healthView],
+  insights: ['Insights', 'A focused review, grounded in your archived data.', id => id ? analysisView(id) : insightsView()],
+  settings: ['Settings', 'Your connection and available services.', settingsView],
 };
 async function navigate() {
-  if (!client.session) return;
+  if (!client.session || client.session.user.must_change_password) return;
   resetView();
   const current = generation;
   const signal = controller.signal;
   const [requested, encoded] = location.hash.slice(1).split('/');
-  const view = titles[requested] ? requested : 'insights';
+  const view = Object.hasOwn(views, requested) ? requested : 'insights';
   let id;
   try { id = encoded ? decodeURIComponent(encoded) : null; }
   catch { id = null; }
@@ -227,16 +229,11 @@ async function navigate() {
     else link.removeAttribute('aria-current');
   }
   message('', false);
-  main.replaceChildren(el('p', 'YOUR HEALTH, IN CONTEXT', 'eyebrow'), el('h1', titles[view][0]), el('p', titles[view][1], 'subtitle'));
+  main.replaceChildren(el('p', 'YOUR HEALTH, IN CONTEXT', 'eyebrow'), el('h1', views[view][0]), el('p', views[view][1], 'subtitle'));
   const loading = el('p', 'Loading your archive…', 'empty'); loading.role = 'status';
   main.append(loading); main.setAttribute('aria-busy', 'true');
   try {
-    const render = {
-        review: reviewView, timeline: timelineView, series: seriesView, data: dataView, entries: entriesView, sleep: sleepView,
-      reports: () => id ? reportView(id) : reportsView(),
-      health: healthView, insights: () => id ? analysisView(id) : insightsView(), settings: settingsView,
-    }[view];
-    const content = await render();
+    const content = await views[view][2](id);
     if (current !== generation) return;
     loading.replaceWith(content);
   } catch (error) {
@@ -272,6 +269,17 @@ async function reportsView() {
   const more = actionButton('Load more reports', load, 'quiet');
   panel.append(list, more); wrap.append(panel);
   await load(); return wrap;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = el('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function preview(reportID, page, name) {
@@ -355,6 +363,38 @@ async function healthView() {
   ])));
   wrap.append(sync, button('Browse measurements', () => route('series'), 'quiet'));
   return wrap;
+}
+
+async function seriesView(selectedKind) {
+  const catalog = await post('browse/catalog', {});
+  const panel = section('Device measurements');
+  const entries = catalog.entries.filter(entry => entry.presentation === 'measurement');
+  if (!entries.length) {
+    panel.append(empty('No device measurements yet.'));
+    return panel;
+  }
+  const entry = entries.find(item => item.kind === selectedKind) ?? entries[0];
+  const picker = select(entries.map(item => [item.kind, item.title]), entry.kind);
+  picker.onchange = () => route('series', picker.value);
+  panel.append(field('Measurement', picker));
+  const end = Math.floor(Date.now() / 1000) + 1;
+  const chart = await post('wellness/chart', {
+    record_type: entry.kind, period: 'M', start_at: end - 30 * 86400, end_at: end, timezone,
+  });
+  const series = chart.components ?? [chart];
+  let plotted = false;
+  for (const component of series) {
+    const rows = component.chart_ranges.M;
+    for (const source of new Set(rows.map(row => row.source))) {
+      const heading = el('h3');
+      if (component.title) heading.append(component.title + ' · ');
+      heading.append(sourceText(source));
+      panel.append(heading, measurementRangePlot(rows.filter(row => row.source === source), component.unit));
+      plotted = true;
+    }
+  }
+  if (!plotted) panel.append(empty('No measurements in the last 30 days.'));
+  return panel;
 }
 
 async function insightsView() {
@@ -487,10 +527,7 @@ async function dataView() {
       const signal = controller.signal;
       const blob = await client.exportArchive(item.export_id, signal);
       if (signal.aborted) return;
-      const url = URL.createObjectURL(blob);
-      const link = el('a'); link.href = url; link.download = `longlivehealth-${item.export_id}.zip`;
-      document.body.append(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, `longlivehealth-${item.export_id}.zip`);
     }, 'quiet'));
     if (item.status === 'failed') row.append(el('p', 'Export failed. Create another export to retry.', 'notice error'));
     exports.append(row);
@@ -776,7 +813,7 @@ async function reviewView() {
   if (cycles.length) { const panel = section('Cycle observations'); panel.append(table(['Recorded', 'Flow', 'Context', 'Symptoms'], cycles.map(r => [dated(r.at), r.entry.content.flow, r.entry.content.context, r.entry.content.symptoms.join(', ')]))); wrap.append(panel); }
   for (const note of data.notes) wrap.append(el('p', note, 'footnote'));
   wrap.append(button('Download review and inputs', () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'})); const link = el('a'); link.href = url; link.download = `longlivehealth-log-review-${end}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `longlivehealth-log-review-${end}.json`);
   }, 'quiet'));
   return wrap;
 }

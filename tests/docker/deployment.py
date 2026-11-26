@@ -81,6 +81,8 @@ text = (
     + '[llm]\n'
     + ''.join(k + ' = ' + toml_value(v) + '\n' for k, v in llm.items() if v is not None)
 )
+if not options.ocr:
+    text = text.replace('analysis_enabled = true', 'analysis_enabled = false')
 (api_root / 'config.toml').write_text(text)
 os.chmod(api_root / 'config.toml', 0o600)
 compose = ['docker', 'compose', '-p', PROJECT, '-f', str(ROOT / 'docker/docker-compose.yaml')]
