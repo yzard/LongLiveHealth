@@ -547,7 +547,8 @@ fn same_day_and_value_keep_each_reports_interval() {
         .as_array()
         .unwrap();
     assert_eq!(days.len(), 2);
-    assert_eq!(days[0]["start"], days[1]["start"]);
+    assert_eq!(days[0]["start_at"], 0);
+    assert_eq!(days[0]["start_at"], days[1]["start_at"]);
     assert_eq!(days[0]["reference_assessment"]["lower"], 3.0);
     assert_eq!(days[1]["reference_assessment"]["lower"], 3.5);
 }

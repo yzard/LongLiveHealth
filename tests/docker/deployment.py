@@ -2,6 +2,7 @@
 
 import argparse
 import concurrent.futures
+import http.client
 import io
 import json
 import os
@@ -135,6 +136,37 @@ def api(path, body=None, *, payload=None, headers=None):
     with urllib.request.urlopen(request, context=context, timeout=10) as response:
         assert response.headers['Cache-Control'] == 'no-store'
         return json.load(response)
+
+
+def delayed_metric_list():
+    # Compare the complete large reply through Caddy with a normal request.
+    headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}
+    path = '/api/v1/metrics/list'
+    with urllib.request.urlopen(urllib.request.Request(f'https://localhost:{https_port}{path}', data=b'{}', headers=headers), context=context, timeout=10) as normal:
+        expected = normal.read()
+    assert len(expected) > 16 * 1024
+    client = http.client.HTTPSConnection('localhost', https_port, context=context, timeout=10)
+    try:
+        client.putrequest('POST', path)
+        for name, value in headers.items():
+            client.putheader(name, value)
+        client.putheader('Content-Length', '2')
+        client.endheaders()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            response = executor.submit(client.getresponse)
+            try:
+                response.result(timeout=0.15)
+            except TimeoutError:
+                pass
+            else:
+                raise AssertionError('The server answered before the request body arrived')
+            client.send(b'{}')
+            result = response.result(timeout=10)
+            assert result.status == 200
+            content = result.read()
+        assert len(content) == len(expected) and json.loads(content) == json.loads(expected)
+    finally:
+        client.close()
 
 
 def download(path):
@@ -744,6 +776,7 @@ try:
             check=True,
         )
 
+    delayed_metric_list()
     load_result = health_load() if options.load else None
     export_id = api('exports/create')['export_id']
 
@@ -780,25 +813,6 @@ try:
     command(['docker', 'cp', f'{backend}:/data/.', str(snapshot)])
     command(compose + ['start', 'backend_api'])
     restored_port = free_port()
-    restored = (
-        command(
-            [
-                'docker',
-                'run',
-                '-d',
-                '--name',
-                PROJECT + '-restore',
-                '-p',
-                f'127.0.0.1:{restored_port}:8080',
-                '-v',
-                f'{snapshot}:/data',
-                image,
-            ]
-        )
-        .decode()
-        .strip()
-    )
-
     def restored_report():
         request = urllib.request.Request(
             f'http://127.0.0.1:{restored_port}/api/v1/reports/get',
@@ -808,9 +822,30 @@ try:
         with urllib.request.urlopen(request, timeout=10) as response:
             return json.load(response)
 
-    assert eventually(restored_report, 60)['observations'][0]['payload']['raw_result'] == '120'
-    command(['docker', 'rm', '-f', restored])
-    restored = None
+    rollback_image = os.environ.get("LLH_ROLLBACK_IMAGE")
+    for test_image in [image] + ([rollback_image] if rollback_image else []):
+        restored = (
+            command(
+                [
+                    'docker',
+                    'run',
+                    '-d',
+                    '--name',
+                    PROJECT + '-restore',
+                    '-p',
+                    f'127.0.0.1:{restored_port}:8080',
+                    '-v',
+                    f'{snapshot}:/data',
+                    test_image,
+                ]
+            )
+            .decode()
+            .strip()
+        )
+
+        assert eventually(restored_report, 60)['observations'][0]['payload']['raw_result'] == '120'
+        command(['docker', 'rm', '-f', restored])
+        restored = None
     shutil.rmtree(snapshot)
     eventually(lambda: api('server/status'), 60)
     api(
@@ -838,6 +873,8 @@ try:
         'login_upload_review_trend_original_export': True,
         'restart_persistence': True,
         'stopped_copy_restores_complete_archive': True,
+        'rollback_image_checked': rollback_image,
+        'delayed_body_complete_via_caddy': True,
         'report_and_account_deletion': True,
         'image': image,
         'synthetic_only': True,
