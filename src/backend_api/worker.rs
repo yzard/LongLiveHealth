@@ -7,9 +7,9 @@ use crate::{
     jobs::ClaimedJob,
     provider,
 };
-use base64::Engine;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
 type ImportedBloodTestItem = crate::reports::ImportedBloodTestItem;
@@ -141,7 +141,6 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         .database
         .report_summary(&job.user_id, &job.file_id)
         .await?;
-    let file = state.database.file(&job.user_id, &job.file_id).await?;
     let scratch = state.database.temporary_files.reserve(
         state
             .config
@@ -151,7 +150,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             .join(format!("{}-{}", job.job_id, uuid::Uuid::new_v4())),
     )?;
     let source = scratch.path().join("processing-original");
-    {
+    let file = {
         let _guard = state.file_mutation.lock().await;
         let current = state.database.file(&job.user_id, &job.file_id).await?;
         tokio::fs::create_dir_all(scratch.path()).await?;
@@ -167,7 +166,8 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             &source,
         )
         .await?;
-    }
+        current
+    };
     let database_metrics = crate::ocr::database_metrics(&state.database, &job.user_id).await?;
     let run_id = uuid::Uuid::new_v4().to_string();
     let mut failed = false;
@@ -230,31 +230,22 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         } else {
             source.clone()
         };
-        let bytes = tokio::fs::read(&image).await?;
-        if bytes.len() > 40 * 1024 * 1024 {
+        const MAX_PAGE_BYTES: u64 = 40 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        tokio::fs::File::open(image)
+            .await?
+            .take(MAX_PAGE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() as u64 > MAX_PAGE_BYTES {
             return Err(AppError::TooLarge);
         }
-        let mime = if file.processing_path.is_some() || file.content_type == "image/jpeg" {
-            "image/jpeg"
-        } else {
-            "image/png"
-        };
-        let image_url = state
-            .database
-            .cpu
-            .run_background(move || {
-                Ok(format!(
-                    "data:{mime};base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                ))
-            })
-            .await?;
         let page_output = extract_page(
             state,
             job,
             &run_id,
             page,
-            image_url,
+            bytes,
             &evidence,
             database_metrics.clone(),
         )
@@ -328,16 +319,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             }
         };
         let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let active: i64 = sqlx::query_scalar(queries::VERIFY_JOB_LEASE)
-            .bind(&job.user_id)
-            .bind(&job.job_id)
-            .bind(&job.lease_token)
-            .bind(now()?)
-            .fetch_one(&mut *transaction)
-            .await?;
-        if active != 1 {
-            return Err(AppError::Conflict("Task was canceled or lease expired"));
-        }
+        job.verify_lease(&mut transaction).await?;
         if job.is_rescan {
             rescan_pages.push((page, identity.1.clone(), candidates));
         } else {
@@ -359,18 +341,18 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             .bind(&job.file_id)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query(queries::TOUCH_USER_DATA)
-            .bind(&job.user_id)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(queries::INVALIDATE_EXPORTS)
-            .bind(&job.user_id)
-            .execute(&mut *transaction)
-            .await?;
+        invalidate_exports(&mut transaction, &job.user_id).await?;
         transaction.commit().await?;
+        let _guard = state.file_mutation.lock().await;
         state
             .database
-            .autofill_report_identity(&job.user_id, &job.file_id, identity.0, identity.1)
+            .autofill_leased_identity(
+                &job.user_id,
+                &job.file_id,
+                identity.0,
+                identity.1,
+                Some(job),
+            )
             .await?;
     }
     if failed {
@@ -382,16 +364,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         // The archived outputs above are useful on failure, but the review list
         // should represent a complete extraction, not a partial mixture of runs.
         let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let active: i64 = sqlx::query_scalar(queries::VERIFY_JOB_LEASE)
-            .bind(&job.user_id)
-            .bind(&job.job_id)
-            .bind(&job.lease_token)
-            .bind(now()?)
-            .fetch_one(&mut *transaction)
-            .await?;
-        if active != 1 {
-            return Err(AppError::Conflict("Task was canceled or lease expired"));
-        }
+        job.verify_lease(&mut transaction).await?;
         sqlx::query(queries::DELETE_REPORT_DRAFTS)
             .bind(&job.user_id)
             .bind(&job.file_id)
@@ -427,6 +400,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             .bind(&job.file_id)
             .execute(&mut *transaction)
             .await?;
+        invalidate_exports(&mut transaction, &job.user_id).await?;
         transaction.commit().await?;
     }
     Ok(())
@@ -466,7 +440,7 @@ async fn rescan_unique_candidates(
     Ok(candidates
         .into_iter()
         .filter(|candidate| {
-            key_for(candidate, source, document_date).is_none_or(|key| seen.insert(key))
+            key_for(candidate, source, document_date).is_none_or(|key| !seen.contains(&key))
         })
         .collect())
 }
@@ -560,7 +534,7 @@ async fn extract_page(
     job: &ClaimedJob,
     run_id: &str,
     page: i64,
-    image_url: String,
+    bytes: Vec<u8>,
     evidence: &crate::documents::PageEvidence,
     database_metrics: std::sync::Arc<crate::ocr::MetricCatalog>,
 ) -> Result<(ExtractedPage, String, String), AppError> {
@@ -573,7 +547,7 @@ async fn extract_page(
         &state.database.cpu,
         &state.config,
         page,
-        image_url,
+        bytes,
         evidence,
         database_metrics,
     )
@@ -622,6 +596,21 @@ async fn extract_page(
     ))
 }
 
+async fn invalidate_exports(
+    connection: &mut sqlx::SqliteConnection,
+    user: &str,
+) -> Result<(), AppError> {
+    sqlx::query(queries::TOUCH_USER_DATA)
+        .bind(user)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(queries::INVALIDATE_EXPORTS)
+        .bind(user)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
 async fn save_output(
     state: &AppState,
     job: &ClaimedJob,
@@ -632,16 +621,7 @@ async fn save_output(
     reply: &provider::Completion,
 ) -> Result<(), AppError> {
     let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let active: i64 = sqlx::query_scalar(queries::VERIFY_JOB_LEASE)
-        .bind(&job.user_id)
-        .bind(&job.job_id)
-        .bind(&job.lease_token)
-        .bind(now()?)
-        .fetch_one(&mut *transaction)
-        .await?;
-    if active != 1 {
-        return Err(AppError::Conflict("Task was canceled or lease expired"));
-    }
+    job.verify_lease(&mut transaction).await?;
     sqlx::query(queries::INSERT_EXTRACTION_OUTPUT)
         .bind(&job.user_id)
         .bind(&job.file_id)
@@ -656,14 +636,7 @@ async fn save_output(
         .bind(now()?)
         .execute(&mut *transaction)
         .await?;
-    sqlx::query(queries::TOUCH_USER_DATA)
-        .bind(&job.user_id)
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query(queries::INVALIDATE_EXPORTS)
-        .bind(&job.user_id)
-        .execute(&mut *transaction)
-        .await?;
+    invalidate_exports(&mut transaction, &job.user_id).await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -682,16 +655,7 @@ async fn save_input(
         .run_background(move || Ok(serde_json::to_string(&evidence)?))
         .await?;
     let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let active: i64 = sqlx::query_scalar(queries::VERIFY_JOB_LEASE)
-        .bind(&job.user_id)
-        .bind(&job.job_id)
-        .bind(&job.lease_token)
-        .bind(now()?)
-        .fetch_one(&mut *transaction)
-        .await?;
-    if active != 1 {
-        return Err(AppError::Conflict("Task was canceled or lease expired"));
-    }
+    job.verify_lease(&mut transaction).await?;
     sqlx::query(queries::INSERT_EXTRACTION_INPUT)
         .bind(&job.user_id)
         .bind(&job.file_id)
@@ -701,14 +665,7 @@ async fn save_input(
         .bind(now()?)
         .execute(&mut *transaction)
         .await?;
-    sqlx::query(queries::TOUCH_USER_DATA)
-        .bind(&job.user_id)
-        .execute(&mut *transaction)
-        .await?;
-    sqlx::query(queries::INVALIDATE_EXPORTS)
-        .bind(&job.user_id)
-        .execute(&mut *transaction)
-        .await?;
+    invalidate_exports(&mut transaction, &job.user_id).await?;
     transaction.commit().await?;
     Ok(())
 }

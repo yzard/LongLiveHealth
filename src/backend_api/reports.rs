@@ -1147,6 +1147,17 @@ impl Database {
         title: Option<String>,
         source: Option<String>,
     ) -> Result<(), AppError> {
+        self.autofill_leased_identity(user_id, report_id, title, source, None)
+            .await
+    }
+    pub(crate) async fn autofill_leased_identity(
+        &self,
+        user_id: &str,
+        report_id: &str,
+        title: Option<String>,
+        source: Option<String>,
+        lease: Option<&crate::jobs::ClaimedJob>,
+    ) -> Result<(), AppError> {
         if title.is_none() && source.is_none() {
             return Ok(());
         }
@@ -1166,7 +1177,7 @@ impl Database {
                 return Ok(());
             }
             match self
-                .submit_report_changes(
+                .submit_report_changes_with_analysis(
                     user_id,
                     ReportSubmission {
                         report_id: report_id.into(),
@@ -1174,6 +1185,8 @@ impl Database {
                         context: Some(context),
                         observations: vec![],
                     },
+                    false,
+                    lease,
                 )
                 .await
             {
@@ -1189,7 +1202,7 @@ impl Database {
         user_id: &str,
         request: ReportSubmission,
     ) -> Result<Value, AppError> {
-        self.submit_report_changes_with_analysis(user_id, request, false)
+        self.submit_report_changes_with_analysis(user_id, request, false, None)
             .await
     }
 
@@ -1198,6 +1211,7 @@ impl Database {
         user_id: &str,
         request: ReportSubmission,
         analysis_enabled: bool,
+        lease: Option<&crate::jobs::ClaimedJob>,
     ) -> Result<Value, AppError> {
         let queue_analysis = analysis_enabled
             && request
@@ -1273,6 +1287,9 @@ impl Database {
         };
         let native_links = lab_metric_metadata::clinical_links(&clinical);
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if let Some(job) = lease {
+            job.verify_lease(&mut transaction).await?;
+        }
         if !request.observations.is_empty()
             && sqlx::query_scalar::<_, bool>(queries::REPORT_ACTIVE_RESCAN)
                 .bind(user_id)
@@ -1649,24 +1666,6 @@ impl Database {
             tracing::warn!(code=%error, "report saved; draft reconciliation failed");
         }
         Ok(document)
-    }
-    pub async fn observation_history(
-        &self,
-        user_id: &str,
-        observation_id: &str,
-    ) -> Result<Value, AppError> {
-        let rows = sqlx::query(queries::OBSERVATION_HISTORY)
-            .bind(user_id)
-            .bind(observation_id)
-            .fetch_all(&self.pool)
-            .await?;
-        if rows.is_empty() {
-            return Err(AppError::NotFound);
-        }
-        let history=rows.into_iter().map(|row| Ok(json!({"revision":row.get::<i64,_>("revision"),"status":row.get::<String,_>("status"),
-            "payload":serde_json::from_str::<Value>(&row.get::<String,_>("payload_json"))?,"created_at":row.get::<i64,_>("created_at")})))
-            .collect::<Result<Vec<_>,AppError>>()?;
-        Ok(json!({"history":history}))
     }
     pub async fn submitted_observations(
         &self,

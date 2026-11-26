@@ -128,15 +128,22 @@ impl Database {
         user: &str,
         request: XmlImportRequest,
     ) -> Result<Value, AppError> {
-        let record = self.cpu.run(move || parse(&request)).await?;
-        self.import_training_record(user, record).await
+        self.import_xml(user, request, parse).await
     }
     pub async fn import_tcx(
         &self,
         user: &str,
         request: XmlImportRequest,
     ) -> Result<Value, AppError> {
-        let record = self.cpu.run(move || parse_tcx(&request)).await?;
+        self.import_xml(user, request, parse_tcx).await
+    }
+    pub(crate) async fn import_xml(
+        &self,
+        user: &str,
+        request: XmlImportRequest,
+        parse: fn(&XmlImportRequest) -> Result<HealthRecordInput, AppError>,
+    ) -> Result<Value, AppError> {
+        let record = self.cpu.run(move || parse(&request)).await?;
         self.import_training_record(user, record).await
     }
     pub(super) async fn import_training_record(

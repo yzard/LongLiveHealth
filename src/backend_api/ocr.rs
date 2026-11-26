@@ -205,7 +205,7 @@ pub(crate) async fn extract(
     cpu: &crate::execution::CpuExecutor,
     config: &crate::config::Config,
     page: i64,
-    image_url: String,
+    bytes: Vec<u8>,
     evidence: &crate::documents::PageEvidence,
     catalog_metrics: Arc<MetricCatalog>,
 ) -> Result<Completion, AppError> {
@@ -218,7 +218,7 @@ pub(crate) async fn extract(
         .run_background(move || {
             prepare_messages(
                 page,
-                &image_url,
+                &bytes,
                 text_layer,
                 report_collection_date,
                 budget,
@@ -240,7 +240,7 @@ pub(crate) async fn extract(
 
 pub fn prepare_messages(
     page: i64,
-    image_url: &str,
+    bytes: &[u8],
     text_layer: Option<crate::documents::TextLayer>,
     report_collection_date: Option<crate::documents::ReportCollectionDate>,
     pixel_budget: u64,
@@ -250,18 +250,15 @@ pub fn prepare_messages(
     use base64::Engine;
     use image::ImageDecoder;
     use std::io::Cursor;
-    let (prefix, encoded) = image_url
-        .split_once(',')
-        .ok_or(AppError::Invalid("Invalid inline page image"))?;
-    if !["data:image/png;base64", "data:image/jpeg;base64"].contains(&prefix) {
-        return Err(AppError::Invalid("Inline PNG or JPEG required"));
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|_| AppError::Invalid("Invalid page encoding"))?;
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| AppError::Invalid("Invalid page image"))?;
+    if !matches!(
+        reader.format(),
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+    ) {
+        return Err(AppError::Invalid("Inline PNG or JPEG required"));
+    }
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(maximum_pixels.saturating_mul(8));
     reader.limits(limits);

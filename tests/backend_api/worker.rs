@@ -1409,6 +1409,9 @@ async fn rescan_removes_only_numeric_overlaps_and_refreshes_ocr_again() {
             async move {
                 let mut refreshed = result("Glucose", "99", "2026-11-01", "mg/dL");
                 refreshed.notes = Some(format!("OCR run {revision}"));
+                let mut second_glucose = refreshed.clone();
+                second_glucose.raw_lab_code = Some("second-tube".into());
+                second_glucose.reference_range = Some("80-110".into());
                 axum::Json(super::provider::completion(json!({
                     "observations":[
                         result(ldl, "120", "2026-08-01", "mg/dL"),
@@ -1417,7 +1420,7 @@ async fn rescan_removes_only_numeric_overlaps_and_refreshes_ocr_again() {
                         result(ldl, "120", "2026-11-01", "mg/dL"),
                         result(ldl, "120", "2026-08-01", "mmol/L"),
                         result(hdl, "120.00", "2026-08-01", "mg/dL"),
-                        refreshed
+                        refreshed, second_glucose
                     ],
                     "warnings":[]
                 })))
@@ -1431,7 +1434,7 @@ async fn rescan_removes_only_numeric_overlaps_and_refreshes_ocr_again() {
     let server = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
     assert!(longlivehealth::worker::extract_next(&state).await.unwrap());
     let initial = state.database.observations(owner, &report).await.unwrap();
-    assert_eq!(initial.len(), 7);
+    assert_eq!(initial.len(), 8);
     let mut previous = initial
         .iter()
         .find(|row| row.payload.raw_name == "Glucose")
@@ -1453,7 +1456,11 @@ async fn rescan_removes_only_numeric_overlaps_and_refreshes_ocr_again() {
             .unwrap();
         assert!(longlivehealth::worker::extract_next(&state).await.unwrap());
         let rows = state.database.observations(owner, &report).await.unwrap();
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 6);
+        assert!(
+            rows.iter()
+                .any(|row| row.payload.raw_lab_code.as_deref() == Some("second-tube"))
+        );
         assert!(rows.iter().all(|row| row.status == "pending"));
         assert!(rows.iter().any(|row| row.payload.raw_name == hdl));
         assert!(

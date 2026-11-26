@@ -39,6 +39,7 @@ async fn analysis_uses_submitted_snapshot_and_becomes_stale_after_correction() {
         longlivehealth::health::ALGORITHM_VERSION
     );
     for aggregate in result["input"]["health"].as_object().unwrap().values() {
+        assert!(aggregate.get("computed_at").is_none());
         assert_eq!(
             aggregate["algorithm_version"],
             result["input"]["algorithm_version"]

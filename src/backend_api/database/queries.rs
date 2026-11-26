@@ -267,7 +267,6 @@ ON CONFLICT(observation_id) DO UPDATE SET current_revision=excluded.current_revi
     , updated_at=excluded.updated_at
 "#;
 pub const UPDATE_REPORT: &str = "UPDATE reports SET revision = revision + 1, context_json = COALESCE(?, context_json) WHERE user_id = ? AND report_id = ? AND revision = ?";
-pub const OBSERVATION_HISTORY: &str = "SELECT observation_id, current_revision AS revision, status, payload_json, updated_at AS created_at FROM review_observations WHERE user_id = ? AND observation_id = ?";
 pub const SUBMITTED_OBSERVATIONS: &str = r#"
 SELECT o.observation_id
      , o.report_id

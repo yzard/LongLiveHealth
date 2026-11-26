@@ -136,11 +136,6 @@ async fn prepare_analysis_input(
         }
         health.insert(kind.into(), aggregate);
     }
-    for series in health.values_mut() {
-        if let Some(fields) = series.as_object_mut() {
-            fields.remove("computed_at");
-        }
-    }
     let normalized=observations.iter().map(|observation|json!({"observation_id":observation.observation_id,"normalized":normalized(&observation.payload)})).collect::<Vec<_>>();
     let profile = crate::reference_guides::profile(state, user_id).await?;
     let input = json!({"data_revision":revision,"scope":request,"laboratory_scope":"all_submitted_history_by_collection_date","reference_profile":profile,"prompt_revision":7,"observations":observations,"normalized":normalized,"contexts":contexts,"health":health,"evidence":evidence(),

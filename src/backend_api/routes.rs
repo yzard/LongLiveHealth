@@ -205,6 +205,7 @@ async fn submit_report(
             &current.user.user_id,
             request,
             state.config.analysis_enabled,
+            None,
         )
         .await?;
     Ok(Json(response))
@@ -300,6 +301,7 @@ async fn delete_account(
 async fn create_export(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     Ok(Json(
         json!({"export_id":state.database.request_export(&current.user.user_id).await?}),
@@ -308,6 +310,7 @@ async fn create_export(
 async fn list_exports(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     Ok(Json(state.database.exports(&current.user.user_id).await?))
 }
@@ -366,6 +369,7 @@ async fn create_analysis(
 async fn list_analyses(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     Ok(Json(state.database.analyses(&current.user.user_id).await?))
 }
@@ -425,6 +429,7 @@ async fn relate_reports(
 async fn list_metrics(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let user = &current.user.user_id;
     let database = &state.database;
@@ -475,6 +480,7 @@ async fn rename_metric(
 async fn browse_catalog(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Response, AppError> {
     crate::transport::json_response(
         &state,
@@ -546,7 +552,10 @@ async fn health_coverage(
     ))
 }
 
-async fn status(State(state): State<AppState>) -> Json<serde_json::Value> {
+async fn status(
+    State(state): State<AppState>,
+    _body: axum::body::Bytes,
+) -> Json<serde_json::Value> {
     Json(
         json!({"status":"ok", "api_version":1, "capabilities":{"file_archive":true,"document_extraction":true,
         "review":true,"health_sync":true,"manual_entries":true,"export":true,"delete":true,"analysis":state.config.analysis_enabled}}),
@@ -562,11 +571,12 @@ async fn login(
 async fn logout(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     state.database.revoke_session(&current.token_hash).await?;
     Ok(Json(json!({"revoked":true})))
 }
-async fn current_user(current: CurrentUser) -> Json<crate::models::User> {
+async fn current_user(current: CurrentUser, _body: axum::body::Bytes) -> Json<crate::models::User> {
     Json(current.user)
 }
 
@@ -589,13 +599,14 @@ async fn download(
     current: CurrentUser,
     Path(file_id): Path<String>,
 ) -> Result<Response, AppError> {
-    let file = state.database.file(&current.user.user_id, &file_id).await?;
-    let path = state.config.data_dir.join(&file.relative_path);
-    let reader = tokio::fs::File::open(path).await?;
+    let (content_type, reader) = state
+        .database
+        .open_original(&state.file_mutation, &current.user.user_id, &file_id)
+        .await?;
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(reader));
     Ok((
         [
-            (header::CONTENT_TYPE, file.content_type),
+            (header::CONTENT_TYPE, content_type),
             (header::CONTENT_DISPOSITION, "attachment".into()),
         ],
         body,
@@ -713,6 +724,7 @@ async fn wellness_history(
 async fn wellness_sources(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     Ok(Json(
         state
@@ -766,6 +778,17 @@ async fn wellness_import_gpx(
     current: CurrentUser,
     Json(request): Json<crate::wellness::import::XmlImportRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    import_xml(&state, &current, request, crate::wellness::import::parse).await
+}
+
+async fn import_xml(
+    state: &AppState,
+    current: &CurrentUser,
+    request: crate::wellness::import::XmlImportRequest,
+    parse: fn(
+        &crate::wellness::import::XmlImportRequest,
+    ) -> Result<crate::health::HealthRecordInput, AppError>,
+) -> Result<Json<serde_json::Value>, AppError> {
     let _slot = state
         .health_slots
         .clone()
@@ -775,7 +798,7 @@ async fn wellness_import_gpx(
     Ok(Json(
         state
             .database
-            .import_gpx(&current.user.user_id, request)
+            .import_xml(&current.user.user_id, request, parse)
             .await?,
     ))
 }
@@ -822,6 +845,7 @@ async fn wellness_import_delete(
 async fn wellness_preferences(
     State(state): State<AppState>,
     current: CurrentUser,
+    _body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     Ok(Json(
         state
@@ -885,18 +909,13 @@ async fn wellness_import_tcx(
     current: CurrentUser,
     Json(request): Json<crate::wellness::import::XmlImportRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let _slot = state
-        .health_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| AppError::RateLimited)?;
-    let _guard = state.file_mutation.lock().await;
-    Ok(Json(
-        state
-            .database
-            .import_tcx(&current.user.user_id, request)
-            .await?,
-    ))
+    import_xml(
+        &state,
+        &current,
+        request,
+        crate::wellness::import::parse_tcx,
+    )
+    .await
 }
 
 async fn wellness_regularity(

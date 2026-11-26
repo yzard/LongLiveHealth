@@ -500,24 +500,15 @@ async fn partial_review_history_and_conflicts_are_transactional() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        state
-            .database
-            .observation_history(&alice.user_id, &id)
-            .await
-            .unwrap()["history"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        state
-            .database
-            .observation_history(&bob.user_id, &id)
-            .await
-            .is_err()
-    );
+    let rows = state
+        .database
+        .observations(&alice.user_id, &report)
+        .await
+        .unwrap();
+    let mut edited = rows.iter().filter(|row| row.observation_id == id);
+    assert_eq!(edited.next().unwrap().revision, 2);
+    assert!(edited.next().is_none());
+    assert!(state.database.report(&bob.user_id, &report).await.is_err());
     assert!(
         state
             .database

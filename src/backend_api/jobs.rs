@@ -15,6 +15,25 @@ pub struct ClaimedJob {
     pub is_rescan: bool,
 }
 
+impl ClaimedJob {
+    pub(crate) async fn verify_lease(
+        &self,
+        connection: &mut sqlx::SqliteConnection,
+    ) -> Result<(), AppError> {
+        let active: i64 = sqlx::query_scalar(queries::VERIFY_JOB_LEASE)
+            .bind(&self.user_id)
+            .bind(&self.job_id)
+            .bind(&self.lease_token)
+            .bind(crate::authentication::now()?)
+            .fetch_one(connection)
+            .await?;
+        if active != 1 {
+            return Err(AppError::Conflict("Task was canceled or lease expired"));
+        }
+        Ok(())
+    }
+}
+
 impl Database {
     pub async fn retry_job(&self, user_id: &str, job_id: &str) -> Result<Job, AppError> {
         self.job(user_id, job_id).await?;

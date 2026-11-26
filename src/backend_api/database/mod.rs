@@ -359,6 +359,18 @@ impl Database {
             .ok_or(AppError::NotFound)
     }
 
+    pub(crate) async fn open_original(
+        &self,
+        file_mutation: &tokio::sync::Mutex<()>,
+        user: &str,
+        id: &str,
+    ) -> Result<(String, tokio::fs::File), AppError> {
+        let _guard = file_mutation.lock().await;
+        let file = self.file(user, id).await?;
+        let reader = tokio::fs::File::open(self.data_dir.join(file.relative_path)).await?;
+        Ok((file.content_type, reader))
+    }
+
     pub async fn archive_file(&self, user_id: &str, file: &ArchivedFile) -> Result<Job, AppError> {
         let job_id = uuid::Uuid::new_v4().to_string();
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -463,5 +475,58 @@ impl Database {
             .bind(request.limit)
             .fetch_all(&self.pool)
             .await?)
+    }
+}
+
+#[cfg(test)]
+mod original_download_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn downloading_during_relocation_waits_for_the_new_name_and_pins_the_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(directory.path()).await.unwrap();
+        let user = db.create_user("fixture", "disabled", 1).await.unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let file = ArchivedFile {
+            file_id: id.clone(),
+            upload_id: id.clone(),
+            original_name: "image.png".into(),
+            relative_path: "old".into(),
+            processing_path: None,
+            processing_sha256: None,
+            content_type: "image/png".into(),
+            sha256: "0".repeat(64),
+            byte_count: 5,
+            page_count: 1,
+            created_at: 1,
+        };
+        db.archive_file(&user.user_id, &file).await.unwrap();
+        let path = directory.path().join("new");
+        std::fs::write(&path, b"bytes").unwrap();
+        let mutex = tokio::sync::Mutex::new(());
+        let guard = mutex.lock().await;
+        let download = db.open_original(&mutex, &user.user_id, &id);
+        tokio::pin!(download);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut download)
+                .await
+                .is_err()
+        );
+        sqlx::query(queries::RELOCATE_ORIGINAL)
+            .bind("new")
+            .bind(&user.user_id)
+            .bind(id.as_str())
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        drop(guard);
+        let (mime, mut reader) = download.await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(&bytes, b"bytes");
     }
 }
