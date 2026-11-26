@@ -7,8 +7,9 @@ use crate::{
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Column, Row, TypeInfo, ValueRef};
+use sqlx::{Column, Row, SqliteConnection, TypeInfo, ValueRef, sqlite::SqliteRow};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, Write},
     path::Path,
 };
@@ -564,6 +565,37 @@ impl<W: Write> Write for DigestMember<'_, W> {
     }
 }
 
+type ProjectionCounts = BTreeMap<String, (u64, u64)>;
+
+fn merge_projection(row: &SqliteRow, fields: Value) -> Result<(String, String), AppError> {
+    let previous: String = row.get("payload_json");
+    let mut projection: Value = serde_json::from_str(&previous)?;
+    projection["payload"]
+        .as_object_mut()
+        .ok_or(AppError::Internal)?
+        .extend(fields.as_object().ok_or(AppError::Internal)?.clone());
+    Ok((previous, serde_json::to_string(&projection)?))
+}
+
+async fn update_projection(
+    connection: &mut SqliteConnection,
+    row: &SqliteRow,
+    previous: String,
+    projection: String,
+) -> Result<u64, AppError> {
+    Ok(sqlx::query(queries::UPDATE_HEALTH_SAMPLE_PROJECTION)
+        .bind(projection)
+        .bind(row.get::<&str, _>("user_id"))
+        .bind(row.get::<&str, _>("platform"))
+        .bind(row.get::<&str, _>("source_id"))
+        .bind(row.get::<&str, _>("record_id"))
+        .bind(row.get::<&str, _>("raw_id"))
+        .bind(previous)
+        .execute(connection)
+        .await?
+        .rows_affected())
+}
+
 impl Database {
     pub async fn index_heart_samples(&self) -> Result<usize, AppError> {
         self.index_sample_projections(queries::HEART_SAMPLE_REINDEX, |payload| {
@@ -598,28 +630,13 @@ impl Database {
                 let Some(fields) = project(&original["payload"]) else {
                     continue;
                 };
-                let previous: String = row.get("payload_json");
-                let mut projection: Value = serde_json::from_str(&previous)?;
-                projection["payload"]
-                    .as_object_mut()
-                    .ok_or(AppError::Internal)?
-                    .extend(fields.as_object().ok_or(AppError::Internal)?.clone());
-                prepared.push((row, previous, serde_json::to_string(&projection)?));
+                let (previous, projection) = merge_projection(row, fields)?;
+                prepared.push((row, previous, projection));
             }
             // Read originals outside the short transaction; commit at most 100 projections.
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
             for (row, previous, projection) in prepared {
-                let changed = sqlx::query(queries::UPDATE_HEALTH_SAMPLE_PROJECTION)
-                    .bind(projection)
-                    .bind(row.get::<String, _>("user_id"))
-                    .bind(row.get::<String, _>("platform"))
-                    .bind(row.get::<String, _>("source_id"))
-                    .bind(row.get::<String, _>("record_id"))
-                    .bind(row.get::<String, _>("raw_id"))
-                    .bind(previous)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected() as usize;
+                let changed = update_projection(&mut tx, row, previous, projection).await? as usize;
                 if changed > 0 {
                     sqlx::query(queries::TOUCH_USER_DATA)
                         .bind(row.get::<String, _>("user_id"))
@@ -639,13 +656,37 @@ impl Database {
         }
         Ok(updated)
     }
-}
 
-impl Database {
+    async fn save_projection_batch(
+        &self,
+        prepared: Vec<(SqliteRow, String, String)>,
+        counts: &mut ProjectionCounts,
+    ) -> Result<u64, AppError> {
+        let mut updated = 0;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut users = BTreeSet::new();
+        for (row, previous, projection) in prepared {
+            let n = update_projection(&mut tx, &row, previous, projection).await?;
+            if n > 0 {
+                users.insert(row.get::<String, _>("user_id"));
+                counts.entry(row.get("record_type")).or_default().0 += n;
+                updated += n;
+            }
+        }
+        for user in users {
+            sqlx::query(queries::TOUCH_USER_DATA)
+                .bind(user)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(updated)
+    }
+
     pub async fn index_apple_quantities(&self) -> Result<Value, AppError> {
         let mut cursor = 0i64;
         let mut updated = 0u64;
-        let mut counts = std::collections::BTreeMap::<String, (u64, u64)>::new();
+        let mut counts = ProjectionCounts::new();
         loop {
             let rows = sqlx::query(queries::APPLE_QUANTITY_REINDEX)
                 .bind(cursor)
@@ -667,54 +708,20 @@ impl Database {
                     counts.entry(kind).or_default().1 += 1;
                     continue;
                 };
-                let previous: String = row.get("payload_json");
-                let mut projection: Value = serde_json::from_str(&previous)?;
-                projection["payload"]
-                    .as_object_mut()
-                    .ok_or(AppError::Internal)?
-                    .extend(fields.as_object().ok_or(AppError::Internal)?.clone());
-                prepared.push((row, previous, serde_json::to_string(&projection)?));
+                let (previous, projection) = merge_projection(&row, fields)?;
+                prepared.push((row, previous, projection));
             }
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-            let mut users = std::collections::BTreeSet::new();
-            for (row, previous, projection) in prepared {
-                let user: String = row.get("user_id");
-                let n = sqlx::query(queries::UPDATE_HEALTH_SAMPLE_PROJECTION)
-                    .bind(projection)
-                    .bind(&user)
-                    .bind(row.get::<String, _>("platform"))
-                    .bind(row.get::<String, _>("source_id"))
-                    .bind(row.get::<String, _>("record_id"))
-                    .bind(row.get::<String, _>("raw_id"))
-                    .bind(previous)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                if n > 0 {
-                    users.insert(user);
-                    counts.entry(row.get("record_type")).or_default().0 += n;
-                    updated += n;
-                }
-            }
-            for user in users {
-                sqlx::query(queries::TOUCH_USER_DATA)
-                    .bind(user)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
+            updated += self.save_projection_batch(prepared, &mut counts).await?;
             if updated % 10000 < 500 {
                 tracing::info!(updated, "Apple Health quantity projections indexed");
             }
         }
         Ok(json!({"updated":updated,"types":counts}))
     }
-}
 
-impl Database {
     pub async fn index_component_projections(&self) -> Result<Value, AppError> {
         let mut cursor = 0i64;
-        let mut counts = std::collections::BTreeMap::<String, (u64, u64)>::new();
+        let mut counts = ProjectionCounts::new();
         loop {
             let rows = sqlx::query(queries::COMPONENT_REINDEX)
                 .bind(cursor)
@@ -764,33 +771,7 @@ impl Database {
                 }
                 prepared.push((row, previous, serde_json::to_string(&projection)?));
             }
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-            let mut users = std::collections::BTreeSet::new();
-            for (row, previous, projection) in prepared {
-                let user: String = row.get("user_id");
-                let n = sqlx::query(queries::UPDATE_HEALTH_SAMPLE_PROJECTION)
-                    .bind(projection)
-                    .bind(&user)
-                    .bind(row.get::<String, _>("platform"))
-                    .bind(row.get::<String, _>("source_id"))
-                    .bind(row.get::<String, _>("record_id"))
-                    .bind(row.get::<String, _>("raw_id"))
-                    .bind(previous)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                if n > 0 {
-                    users.insert(user);
-                    counts.entry(row.get("record_type")).or_default().0 += n;
-                }
-            }
-            for user in users {
-                sqlx::query(queries::TOUCH_USER_DATA)
-                    .bind(user)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
+            self.save_projection_batch(prepared, &mut counts).await?;
         }
         Ok(json!({"counts":counts}))
     }
