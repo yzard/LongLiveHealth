@@ -15,6 +15,16 @@ use axum::{
 };
 use serde_json::json;
 
+// These reads pass the authenticated user and decoded JSON straight to the database.
+macro_rules! database_read {
+    ($method:ident $(, $permit:ident)?) => {
+        |State(state): State<AppState>, current: CurrentUser, Json(request)| async move {
+            $(let _permit = state.$permit().await?;)?
+            state.database.$method(&current.user.user_id, request).await.map(Json)
+        }
+    };
+}
+
 pub fn router(upload_limit: usize) -> Router<AppState> {
     Router::new()
         .route(
@@ -68,7 +78,10 @@ pub fn router(upload_limit: usize) -> Router<AppState> {
             "/api/v1/wellness/entries/save",
             post(wellness_entry_save).layer(DefaultBodyLimit::max(256 * 1024)),
         )
-        .route("/api/v1/wellness/entries/list", post(wellness_entry_list))
+        .route(
+            "/api/v1/wellness/entries/list",
+            post(database_read!(list_wellness_entries)),
+        )
         .route(
             "/api/v1/wellness/entries/delete",
             post(wellness_entry_delete),
@@ -81,7 +94,10 @@ pub fn router(upload_limit: usize) -> Router<AppState> {
             "/api/v1/wellness/import/tcx",
             post(wellness_import_tcx).layer(DefaultBodyLimit::max(5 * 1024 * 1024)),
         )
-        .route("/api/v1/wellness/import/list", post(wellness_import_list))
+        .route(
+            "/api/v1/wellness/import/list",
+            post(database_read!(list_training_imports)),
+        )
         .route(
             "/api/v1/wellness/import/delete",
             post(wellness_import_delete),
@@ -94,7 +110,10 @@ pub fn router(upload_limit: usize) -> Router<AppState> {
             "/api/v1/wellness/preferences/save",
             post(wellness_preferences_save),
         )
-        .route("/api/v1/wellness/sleep", post(wellness_sleep))
+        .route(
+            "/api/v1/wellness/sleep",
+            post(database_read!(sleep_sessions)),
+        )
         .route(
             "/api/v1/wellness/sleep/regularity",
             post(wellness_regularity),
@@ -102,20 +121,50 @@ pub fn router(upload_limit: usize) -> Router<AppState> {
         .route("/api/v1/wellness/history", post(wellness_history))
         .route("/api/v1/wellness/chart", post(measurement_chart))
         .route("/api/v1/wellness/measurements", post(measurement_history))
-        .route("/api/v1/wellness/library", post(wellness_library))
+        .route(
+            "/api/v1/wellness/library",
+            post(database_read!(wellness_library)),
+        )
         .route("/api/v1/wellness/import/fit", post(import_fit))
         .route("/api/v1/wellness/coach", post(request_coach))
-        .route("/api/v1/wellness/reminders", post(reminder_occurrences))
+        .route(
+            "/api/v1/wellness/reminders",
+            post(database_read!(reminder_occurrences)),
+        )
         .route("/api/v1/wellness/records/list", post(specialty_records))
-        .route("/api/v1/wellness/records/get", post(specialty_record))
-        .route("/api/v1/wellness/food/portion", post(food_portion))
+        .route(
+            "/api/v1/wellness/records/get",
+            post(database_read!(specialty_record, acquire_health_slot)),
+        )
+        .route(
+            "/api/v1/wellness/food/portion",
+            post(database_read!(food_portion)),
+        )
         .route("/api/v1/wellness/food/lookup", post(food_lookup))
-        .route("/api/v1/wellness/nutrition/day", post(nutrition_day))
-        .route("/api/v1/wellness/timeline", post(wellness_timeline))
-        .route("/api/v1/wellness/review", post(wellness_review))
-        .route("/api/v1/wellness/diet", post(wellness_diet))
-        .route("/api/v1/wellness/meals", post(wellness_meals))
-        .route("/api/v1/wellness/meal-glucose", post(wellness_meal_glucose))
+        .route(
+            "/api/v1/wellness/nutrition/day",
+            post(database_read!(nutrition_day)),
+        )
+        .route(
+            "/api/v1/wellness/timeline",
+            post(database_read!(wellness_timeline, acquire_health_slot)),
+        )
+        .route(
+            "/api/v1/wellness/review",
+            post(database_read!(wellness_review, acquire_health_slot)),
+        )
+        .route(
+            "/api/v1/wellness/diet",
+            post(database_read!(diet_quality, acquire_health_slot)),
+        )
+        .route(
+            "/api/v1/wellness/meals",
+            post(database_read!(meal_plans, acquire_health_slot)),
+        )
+        .route(
+            "/api/v1/wellness/meal-glucose",
+            post(database_read!(meal_glucose, acquire_health_slot)),
+        )
         .route("/api/v1/wellness/sources", post(wellness_sources))
         .route("/api/v1/server/status", post(status))
         .route("/api/v1/session/login", post(login))
@@ -669,11 +718,10 @@ async fn measurement_chart(
 ) -> Result<Json<serde_json::Value>, AppError> {
     require_browse_metric(&request.record_type)?;
     let metric = request.record_type.clone();
-    let result = state
+    let mut result = state
         .database
         .measurement_chart(&current.user.user_id, request)
         .await?;
-    let mut result = result;
     if let Some(components) = result["components"].as_array_mut() {
         for component in components {
             let kind = component["id"]
@@ -747,18 +795,6 @@ async fn wellness_entry_save(
             .await?,
     ))
 }
-async fn wellness_entry_list(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::entries::ListRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        state
-            .database
-            .list_wellness_entries(&current.user.user_id, request)
-            .await?,
-    ))
-}
 async fn wellness_entry_delete(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -803,31 +839,6 @@ async fn import_xml(
     ))
 }
 
-async fn wellness_sleep(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::sleep::SleepRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        state
-            .database
-            .sleep_sessions(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
-async fn wellness_import_list(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::import::ImportListRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        state
-            .database
-            .list_training_imports(&current.user.user_id, request)
-            .await?,
-    ))
-}
 async fn wellness_import_delete(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -868,42 +879,6 @@ async fn wellness_preferences_save(
     ))
 }
 
-async fn wellness_timeline(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::timeline::TimelineRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
-    Ok(Json(
-        state
-            .database
-            .wellness_timeline(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
-async fn wellness_review(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::review::ReviewRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
-    Ok(Json(
-        state
-            .database
-            .wellness_review(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
 async fn wellness_import_tcx(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -936,45 +911,6 @@ async fn wellness_regularity(
     ))
 }
 
-async fn wellness_library(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::planning::LibraryRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        state
-            .database
-            .wellness_library(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
-async fn food_portion(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::food::PortionRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        state
-            .database
-            .food_portion(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
-async fn nutrition_day(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::food::DayRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        state
-            .database
-            .nutrition_day(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
 async fn specialty_records(
     State(state): State<AppState>,
     current: CurrentUser,
@@ -988,47 +924,13 @@ async fn specialty_records(
             .await?,
     ))
 }
-async fn specialty_record(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::records::GetRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
-    Ok(Json(
-        state
-            .database
-            .specialty_record(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
-async fn reminder_occurrences(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::reminders::Request>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    Ok(Json(
-        state
-            .database
-            .reminder_occurrences(&current.user.user_id, request)
-            .await?,
-    ))
-}
 
 async fn request_coach(
     State(state): State<AppState>,
     current: CurrentUser,
     Json(request): Json<crate::wellness::coach::Request>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
+    let _permit = state.acquire_health_slot().await?;
     Ok(Json(
         serde_json::json!({"run_id":crate::wellness::coach::request(&state,&current.user.user_id,request).await?}),
     ))
@@ -1039,11 +941,7 @@ async fn import_fit(
     current: CurrentUser,
     Json(request): Json<crate::wellness::fit::Request>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
+    let _permit = state.acquire_health_slot().await?;
     let _guard = state.file_mutation.lock().await;
     Ok(Json(
         state
@@ -1053,70 +951,12 @@ async fn import_fit(
     ))
 }
 
-async fn wellness_diet(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::diet::Request>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
-    Ok(Json(
-        state
-            .database
-            .diet_quality(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
-async fn wellness_meal_glucose(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::meal_glucose::Request>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
-    Ok(Json(
-        state
-            .database
-            .meal_glucose(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
-async fn wellness_meals(
-    State(state): State<AppState>,
-    current: CurrentUser,
-    Json(request): Json<crate::wellness::meals::Request>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
-    Ok(Json(
-        state
-            .database
-            .meal_plans(&current.user.user_id, request)
-            .await?,
-    ))
-}
-
 async fn food_lookup(
     State(state): State<AppState>,
     _current: CurrentUser,
     Json(request): Json<crate::wellness::food_lookup::Request>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let _permit = state
-        .health_slots
-        .acquire()
-        .await
-        .map_err(|_| AppError::Internal)?;
+    let _permit = state.acquire_health_slot().await?;
     Ok(Json(crate::wellness::food_lookup::lookup(request).await?))
 }
 

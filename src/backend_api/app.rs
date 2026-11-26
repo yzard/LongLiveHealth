@@ -67,6 +67,15 @@ impl AppState {
             _service_lock: Arc::new(service_lock),
         })
     }
+    pub(crate) async fn acquire_health_slot(
+        &self,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, AppError> {
+        self.health_slots
+            .acquire()
+            .await
+            .map_err(|_| AppError::Internal)
+    }
+
     pub async fn shutdown(&self) -> Result<(), AppError> {
         self.database.cpu.shutdown().await;
         let cleanup = crate::maintenance::cleanup(self).await;
