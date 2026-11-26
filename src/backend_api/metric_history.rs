@@ -51,10 +51,8 @@ pub async fn history(
             .ok_or(AppError::NotFound)?;
         Some(serde_json::to_value(metric)?)
     } else {
-        let metric = crate::laboratory::metrics()
-            .into_iter()
-            .find(|metric| metric.metric_id == request.metric_id)
-            .ok_or(AppError::NotFound)?;
+        let metric =
+            crate::laboratory::metric_definition(&request.metric_id).ok_or(AppError::NotFound)?;
         Some(serde_json::to_value(metric)?)
     };
     let report_history = crate::reports::trends(
@@ -168,15 +166,13 @@ pub async fn history(
         .cloned()
         .ok_or(AppError::Internal)?;
     database.cpu.run(move || {
-        let groups = crate::clinical_labs::groups(&health);
-        metadata.apply_loinc(&mut definition, groups.get(&request.metric_id).map(|group| &group.loinc_codes));
-        let mut records = groups.get(&request.metric_id).map(|g| g.records.clone()).unwrap_or_default();
+        let group = crate::clinical_labs::groups(&health).remove(&request.metric_id);
+        metadata.apply_loinc(&mut definition, group.as_ref().map(|group| &group.loinc_codes));
+        let (mut records, clinical_points) = group.map(|group| (group.records, group.points)).unwrap_or_default();
         records.extend(report_records);
         let mut unassigned = Vec::new();
         for record in health { append_health(&record, &request.metric_id, &mut records, &mut points, &mut excluded, &mut unassigned); }
-        // Clinical charts and historical rows share normalization and duplicate grouping.
-        points.retain(|point| point["original"]["clinical_observation"].is_null());
-        if let Some(group) = groups.get(&request.metric_id) { points.extend(group.points.clone()); }
+        points.extend(clinical_points);
         points.sort_by(|a,b| a["timestamp"].as_i64().cmp(&b["timestamp"].as_i64()).then_with(|| a["point_id"].as_str().cmp(&b["point_id"].as_str())));
         let (chart_ranges, chart_unit_conflict, result_charts) = history_chart(&request.metric_id, definition["standard_unit"].as_str(), &records, &points, &mut special);
         let pending_chart_ranges = pending_chart_ranges(&records);
@@ -398,16 +394,11 @@ fn append_health(
             .map(|time| time.to_rfc3339());
         records.push(json!({"point_id":id,"source_key":format!("apple_health:{}", record["source_id"].as_str().unwrap_or("")),"source_id":record["source_id"],"source_name":"Apple Health",
             "sampled_at":date,"timestamp":record["start_at"],"display_value":payload["value"],"unit":payload["unit"],"original":record}));
-        append_value(
-            metric,
-            &id,
-            payload["value"].clone(),
-            payload["unit"].as_str(),
-            date.as_deref(),
-            record,
-            points,
-            excluded,
-        );
+        match normalized_sample(metric, &payload["value"], payload["unit"].as_str(), date.as_deref()) {
+            Ok((timestamp, value, unit)) => points.push(json!({"point_id":id,"source_key":format!("apple_health:{}", record["source_id"].as_str().unwrap_or("")),"source_id":record["source_id"],"source_name":"Apple Health","metric_id":metric,
+                "sampled_at":date,"timestamp":timestamp,"value":value,"unit":unit,"original":record})),
+            Err(reason) => excluded.push(json!({"point_id":id,"reason":reason})),
+        }
         return;
     }
     let Some(resource) = crate::clinical_labs::decode_resource(record) else {
@@ -418,9 +409,7 @@ fn append_health(
         unassigned.push(json!({"point_id":id,"reason":"unsupported_clinical_resource"}));
         return;
     }
-    let date = resource["effectiveDateTime"]
-        .as_str()
-        .or_else(|| resource["effectivePeriod"]["start"].as_str());
+    let date = crate::clinical_labs::effective_date(&resource);
     for (candidate, suffix) in crate::clinical_labs::candidates(&resource) {
         let point_id = if suffix == "root" {
             id.clone()
@@ -443,81 +432,51 @@ fn append_health(
         if !matches.contains(&metric) {
             continue;
         }
-        if matches.iter().any(|found| *found != metric)
-            || crate::clinical_labs::conflicting_title(candidate, metric)
-        {
-            excluded.push(json!({"point_id":point_id,"reason":"ambiguous_metric_code"}));
-            continue;
-        }
-        if !matches!(
-            resource["status"].as_str(),
-            Some("final" | "amended" | "corrected")
-        ) {
-            excluded.push(json!({"point_id":point_id,"reason":"clinical_result_not_final"}));
-            continue;
-        }
         let quantity = &candidate["valueQuantity"];
-        if !quantity["comparator"].is_null() {
-            excluded.push(json!({"point_id":point_id,"reason":"bounded_result"}));
-            continue;
-        }
-        if quantity["system"]
-            .as_str()
-            .is_some_and(|system| system != "http://unitsofmeasure.org")
-        {
-            excluded.push(json!({"point_id":point_id,"reason":"unsupported_unit_system"}));
-            continue;
-        }
         let unit = quantity["code"]
             .as_str()
             .or_else(|| quantity["unit"].as_str());
-        if metric == "hba1c" && unit.and_then(crate::laboratory::canonical_unit) != Some("%") {
-            excluded
-                .push(json!({"point_id":point_id,"reason":"incompatible_hba1c_method_and_unit"}));
-            continue;
+        let reason = if matches.iter().any(|found| *found != metric)
+            || crate::clinical_labs::conflicting_title(candidate, metric)
+        {
+            Some("ambiguous_metric_code")
+        } else if !crate::clinical_labs::is_final(&resource) {
+            Some("clinical_result_not_final")
+        } else if !quantity["comparator"].is_null() {
+            Some("bounded_result")
+        } else if quantity["system"]
+            .as_str()
+            .is_some_and(|system| system != "http://unitsofmeasure.org")
+        {
+            Some("unsupported_unit_system")
+        } else if metric == "hba1c" && unit.and_then(crate::laboratory::canonical_unit) != Some("%")
+        {
+            Some("incompatible_hba1c_method_and_unit")
+        } else {
+            // The clinical group supplies the plotted points. This pass records exclusions.
+            normalized_sample(metric, &quantity["value"], unit, date).err()
+        };
+        if let Some(reason) = reason {
+            excluded.push(json!({"point_id":point_id,"reason":reason}));
         }
-        let original = json!({"record_id":record["record_id"],"source_id":record["source_id"],"provider":record["payload"]["source_name"],"clinical_observation":candidate});
-        append_value(
-            metric,
-            &point_id,
-            quantity["value"].clone(),
-            unit,
-            date,
-            &original,
-            points,
-            excluded,
-        );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn append_value(
+fn normalized_sample(
     metric: &str,
-    id: &str,
-    value: Value,
+    value: &Value,
     unit: Option<&str>,
     date: Option<&str>,
-    original: &Value,
-    points: &mut Vec<Value>,
-    excluded: &mut Vec<Value>,
-) {
-    let Some(timestamp) = date.and_then(|date| parse_time(date).ok()) else {
-        excluded.push(json!({"point_id":id,"reason":"missing_or_invalid_collection_date"}));
-        return;
-    };
-    let raw_result = if let Some(number) = value.as_number() {
-        number.to_string()
-    } else {
-        excluded.push(json!({"point_id":id,"reason":"non_numeric_result"}));
-        return;
-    };
-    let payload = crate::clinical_labs::imported_result(metric, metric, raw_result, unit, date);
-    let Some((value, unit)) = crate::laboratory::normalized(&payload) else {
-        excluded.push(json!({"point_id":id,"reason":"incompatible_unit_or_value"}));
-        return;
-    };
-    points.push(json!({"point_id":id,"source_key":format!("apple_health:{}", original["source_id"].as_str().unwrap_or("")),"source_id":original["source_id"],"source_name":"Apple Health", "metric_id":metric,
-        "sampled_at":date,"timestamp":timestamp,"value":value,"unit":unit,"original":original}));
+) -> Result<(i64, String, String), &'static str> {
+    let timestamp = date
+        .and_then(|date| parse_time(date).ok())
+        .ok_or("missing_or_invalid_collection_date")?;
+    let number = value.as_number().ok_or("non_numeric_result")?;
+    let payload =
+        crate::clinical_labs::imported_result(metric, metric, number.to_string(), unit, date);
+    let (value, unit) =
+        crate::laboratory::normalized(&payload).ok_or("incompatible_unit_or_value")?;
+    Ok((timestamp, value, unit))
 }
 
 pub(crate) async fn load_health<'a>(
@@ -563,10 +522,6 @@ pub async fn browse(database: &Database, user_id: &str) -> Result<Value, AppErro
                     (key, definition)
                 })
                 .collect();
-            let definitions: BTreeMap<_, _> = crate::laboratory::metrics()
-                .into_iter()
-                .map(|metric| (metric.metric_id, metric))
-                .collect();
             for observation in reports {
                 let Some(id) = observation.browse_metric_id() else {
                     continue;
@@ -574,7 +529,7 @@ pub async fn browse(database: &Database, user_id: &str) -> Result<Value, AppErro
                 if entries.contains_key(id) {
                     continue;
                 }
-                if let Some(definition) = definitions.get(id) {
+                if let Some(definition) = crate::laboratory::metric_definition(id) {
                     entries.insert(id.into(), serde_json::to_value(definition)?);
                 } else if let Some(metric) =
                     custom_metrics.iter().find(|metric| metric.metric_id == id)

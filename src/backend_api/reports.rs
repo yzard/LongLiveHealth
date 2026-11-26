@@ -1834,7 +1834,6 @@ pub async fn trends(
     let mut points = Vec::new();
     let mut special_points = Vec::new();
     let mut records = Vec::new();
-    let mut incomparable = 0;
     let mut excluded = Vec::new();
     let mut reported_metric = None;
     for observation in database.submitted_observations(user_id).await? {
@@ -1850,7 +1849,6 @@ pub async fn trends(
         records.push(history_record(&observation));
         let Some(date) = observation.payload.sampled_at.as_deref() else {
             excluded.push(json!({"observation_id":observation.observation_id,"reason":"missing_collection_date"}));
-            incomparable += 1;
             continue;
         };
         let timestamp = parse_time(date)?;
@@ -1904,7 +1902,6 @@ pub async fn trends(
         };
         let Some((number, unit)) = exact else {
             excluded.push(json!({"observation_id":observation.observation_id,"reason":observation.interpretation.result.status}));
-            incomparable += 1;
             continue;
         };
         points.push(json!({"observation_id":observation.observation_id,"report_id":observation.report_id,"revision":observation.revision,
@@ -1913,7 +1910,7 @@ pub async fn trends(
     }
     points.sort_by_key(|point| point["timestamp"].as_i64());
     Ok(
-        json!({"records":records,"points":points,"special_points":special_points,"reported_metric":reported_metric,"incomparable_count":incomparable,"excluded":excluded,"algorithm_version":"lab-trend-v1","conversion_version":crate::laboratory::CONVERSION_VERSION}),
+        json!({"records":records,"points":points,"special_points":special_points,"reported_metric":reported_metric,"incomparable_count":excluded.len(),"excluded":excluded,"algorithm_version":"lab-trend-v1","conversion_version":crate::laboratory::CONVERSION_VERSION}),
     )
 }
 

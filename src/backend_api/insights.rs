@@ -431,9 +431,7 @@ fn cardiovascular(
         "hs_crp",
         "hba1c",
     ] {
-        let unit = crate::laboratory::metrics()
-            .into_iter()
-            .find(|m| m.metric_id == metric)
+        let unit = crate::laboratory::metric_definition(metric)
             .map(|m| m.standard_unit)
             .unwrap_or_default();
         inputs.push(latest(cards, metric, None, unit, as_of, 365));

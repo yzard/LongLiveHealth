@@ -420,23 +420,11 @@ fn clinical_pressure_cards(records: &[Value], as_of: i64) -> Vec<Card> {
         }
         let mut pair = BTreeMap::<String, BTreeSet<u64>>::new();
         for component in resource["component"].as_array().into_iter().flatten() {
-            let name = component["code"]["coding"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find_map(|code| {
-                    if !matches!(
-                        code["system"].as_str(),
-                        Some("http://loinc.org" | "https://loinc.org")
-                    ) {
-                        return None;
-                    }
-                    match code["code"].as_str() {
-                        Some("8480-6") => Some("Systolic"),
-                        Some("8462-4") => Some("Diastolic"),
-                        _ => None,
-                    }
-                });
+            let name = crate::clinical_labs::loinc_codes(component).find_map(|code| match code {
+                "8480-6" => Some("Systolic"),
+                "8462-4" => Some("Diastolic"),
+                _ => None,
+            });
             let Some(name) = name else {
                 continue;
             };
@@ -481,15 +469,10 @@ fn clinical_pressure_cards(records: &[Value], as_of: i64) -> Vec<Card> {
             )
         });
         card.records += 1;
-        let at = resource["effectiveDateTime"]
-            .as_str()
-            .or_else(|| resource["effectivePeriod"]["start"].as_str())
+        let at = crate::clinical_labs::effective_date(&resource)
             .and_then(|v| crate::reports::parse_time(v).ok())
             .filter(|v| *v <= as_of);
-        if !matches!(
-            resource["status"].as_str(),
-            Some("final" | "amended" | "corrected")
-        ) {
+        if !crate::clinical_labs::is_final(&resource) {
             *card
                 .missing
                 .entry("Final hospital result status is missing".into())
@@ -545,12 +528,11 @@ async fn laboratory_cards(
         })
         .await?;
     let mut report_sources = BTreeMap::new();
-    let definitions = crate::laboratory::metrics();
     for observation in database.submitted_observations(user).await? {
         let Some(metric) = observation.resolved_metric_id.as_deref() else {
             continue;
         };
-        let Some(definition) = definitions.iter().find(|d| d.metric_id == metric) else {
+        let Some(definition) = crate::laboratory::metric_definition(metric) else {
             continue;
         };
         if !report_sources.contains_key(&observation.report_id) {

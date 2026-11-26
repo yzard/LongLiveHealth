@@ -31,6 +31,19 @@ pub(crate) fn candidates(resource: &Value) -> impl Iterator<Item = (&Value, Stri
     )
 }
 
+pub(crate) fn effective_date(resource: &Value) -> Option<&str> {
+    resource["effectiveDateTime"]
+        .as_str()
+        .or_else(|| resource["effectivePeriod"]["start"].as_str())
+}
+
+pub(crate) fn is_final(resource: &Value) -> bool {
+    matches!(
+        resource["status"].as_str(),
+        Some("final" | "amended" | "corrected")
+    )
+}
+
 pub(crate) fn conflicting_title(candidate: &Value, metric: &str) -> bool {
     let name = candidate["code"]["text"].as_str().or_else(|| {
         candidate["code"]["coding"]
@@ -63,10 +76,7 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
         if resource["resourceType"] != "Observation" {
             continue;
         }
-        if !matches!(
-            resource["status"].as_str(),
-            Some("final" | "amended" | "corrected")
-        ) {
+        if !is_final(&resource) {
             continue;
         }
         for (candidate, suffix) in candidates(&resource) {
@@ -97,9 +107,7 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
                 .filter(|u| !u.trim().is_empty())
                 .or_else(|| quantity["unit"].as_str())
                 .unwrap_or("");
-            let date = resource["effectiveDateTime"]
-                .as_str()
-                .or_else(|| resource["effectivePeriod"]["start"].as_str());
+            let date = effective_date(&resource);
             let timestamp = date.and_then(|d| crate::reports::parse_time(d).ok());
             let provider = record["payload"]["source_name"]
                 .as_str()
