@@ -15,27 +15,38 @@ pub struct XmlImportRequest {
     pub filename: String,
     pub xml: String,
 }
+impl XmlImportRequest {
+    fn document(
+        &self,
+        invalid_request: &'static str,
+        invalid_xml: &'static str,
+    ) -> Result<roxmltree::Document<'_>, AppError> {
+        if self.xml.len() > 4 * 1024 * 1024 || !valid_filename(&self.filename) {
+            return Err(AppError::Invalid(invalid_request));
+        }
+        roxmltree::Document::parse_with_options(
+            &self.xml,
+            roxmltree::ParsingOptions {
+                allow_dtd: false,
+                nodes_limit: 200000,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| AppError::Invalid(invalid_xml))
+    }
+}
+
+pub(super) fn valid_filename(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.contains(['/', '\\'])
+}
+
 const GPX_NS: &str = "http://www.topografix.com/GPX/1/1";
 
 pub fn parse(request: &XmlImportRequest) -> Result<HealthRecordInput, AppError> {
-    if request.xml.len() > 4 * 1024 * 1024
-        || request.filename.is_empty()
-        || request.filename.len() > 255
-        || request.filename.contains(['/', '\\'])
-    {
-        return Err(AppError::Invalid(
-            "A GPX filename and at most 4 MiB of UTF-8 XML are required",
-        ));
-    }
-    let document = roxmltree::Document::parse_with_options(
-        &request.xml,
-        roxmltree::ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: 200000,
-            ..Default::default()
-        },
-    )
-    .map_err(|_| AppError::Invalid("Invalid GPX XML; DTDs are not supported"))?;
+    let document = request.document(
+        "A GPX filename and at most 4 MiB of UTF-8 XML are required",
+        "Invalid GPX XML; DTDs are not supported",
+    )?;
     let root = document.root_element();
     if !root.has_tag_name((GPX_NS, "gpx")) || root.attribute("version") != Some("1.1") {
         return Err(AppError::Invalid(
@@ -308,24 +319,10 @@ fn tcx_time(text: Option<&str>) -> Result<i64, AppError> {
         .map_err(|_| AppError::Invalid("Invalid TCX timestamp"))
 }
 pub fn parse_tcx(request: &XmlImportRequest) -> Result<HealthRecordInput, AppError> {
-    if request.xml.len() > 4 * 1024 * 1024
-        || request.filename.is_empty()
-        || request.filename.len() > 255
-        || request.filename.contains(['/', '\\'])
-    {
-        return Err(AppError::Invalid(
-            "A filename and at most 4 MiB of UTF-8 TCX are required",
-        ));
-    }
-    let document = roxmltree::Document::parse_with_options(
-        &request.xml,
-        roxmltree::ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: 200000,
-            ..Default::default()
-        },
-    )
-    .map_err(|_| AppError::Invalid("Invalid TCX XML; DTDs are not supported"))?;
+    let document = request.document(
+        "A filename and at most 4 MiB of UTF-8 TCX are required",
+        "Invalid TCX XML; DTDs are not supported",
+    )?;
     let root = document.root_element();
     if !root.has_tag_name((TCX_NS, "TrainingCenterDatabase")) {
         return Err(AppError::Invalid("TCX version 2 namespace is required"));

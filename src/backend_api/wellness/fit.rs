@@ -123,9 +123,7 @@ fn message(record: &FitDataRecord) -> Result<Value, AppError> {
     Ok(result)
 }
 pub fn parse(request: &Request) -> Result<HealthRecordInput, AppError> {
-    if request.filename.is_empty()
-        || request.filename.len() > 255
-        || request.filename.contains(['/', '\\'])
+    if !super::import::valid_filename(&request.filename)
         || request.data_base64.len() > 6 * 1024 * 1024
     {
         return Err(AppError::Invalid("Select a named FIT file up to 4 MiB"));
