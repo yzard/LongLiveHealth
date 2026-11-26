@@ -2,7 +2,7 @@
 use crate::{
     database::{Database, queries},
     error::AppError,
-    health::{ConnectionRequest, HealthRecordInput, SyncRequest},
+    health::{ConnectionRequest, HealthRecordInput},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -146,6 +146,19 @@ impl Database {
         let record = self.cpu.run(move || parse(&request)).await?;
         self.import_training_record(user, record).await
     }
+    async fn file_import_connection(&self, user: &str) -> Result<String, AppError> {
+        Ok(self
+            .create_connection(
+                user,
+                ConnectionRequest {
+                    platform: "file_import".into(),
+                    installation_id: "f12dbdbe-3e6b-4ac4-9f10-a8f9fb27ae05".into(),
+                },
+            )
+            .await?
+            .connection_id)
+    }
+
     pub(super) async fn import_training_record(
         &self,
         user: &str,
@@ -171,25 +184,13 @@ impl Database {
             );
         }
 
-        let connection = self
-            .create_connection(
-                user,
-                ConnectionRequest {
-                    platform: "file_import".into(),
-                    installation_id: "f12dbdbe-3e6b-4ac4-9f10-a8f9fb27ae05".into(),
-                },
-            )
-            .await?;
+        let connection_id = self.file_import_connection(user).await?;
         let result = self
-            .sync_health(
+            .sync_observed_record(
                 user,
-                SyncRequest {
-                    connection_id: connection.connection_id,
-                    batch_id: uuid::Uuid::new_v4().to_string(),
-                    record_type: "workout".into(),
-                    coverage_status: "observed".into(),
-                    records: vec![record],
-                },
+                connection_id,
+                uuid::Uuid::new_v4().to_string(),
+                record,
             )
             .await?;
         Ok(json!({"record_id":record_id,"source":format!("file_import:{source_id}"),"sync":result}))
@@ -256,35 +257,23 @@ impl Database {
                 "Import changed; refresh before deleting",
             ));
         }
-        let connection = self
-            .create_connection(
-                user,
-                ConnectionRequest {
-                    platform: "file_import".into(),
-                    installation_id: "f12dbdbe-3e6b-4ac4-9f10-a8f9fb27ae05".into(),
-                },
-            )
-            .await?;
-        self.sync_health(
+        let connection_id = self.file_import_connection(user).await?;
+        self.sync_observed_record(
             user,
-            SyncRequest {
-                connection_id: connection.connection_id,
-                batch_id: uuid::Uuid::new_v4().to_string(),
+            connection_id,
+            uuid::Uuid::new_v4().to_string(),
+            HealthRecordInput {
+                record_id: request.record_id,
+                source_id: request.source_id,
                 record_type: "workout".into(),
-                coverage_status: "observed".into(),
-                records: vec![HealthRecordInput {
-                    record_id: request.record_id,
-                    source_id: request.source_id,
-                    record_type: "workout".into(),
-                    start_at: 0,
-                    end_at: 0,
-                    version: request
-                        .expected_version
-                        .checked_add(1)
-                        .ok_or(AppError::Invalid("Version overflow"))?,
-                    deleted: true,
-                    payload: json!({}),
-                }],
+                start_at: 0,
+                end_at: 0,
+                version: request
+                    .expected_version
+                    .checked_add(1)
+                    .ok_or(AppError::Invalid("Version overflow"))?,
+                deleted: true,
+                payload: json!({}),
             },
         )
         .await

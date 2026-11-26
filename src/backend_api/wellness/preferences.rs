@@ -2,7 +2,7 @@
 use crate::{
     database::{Database, queries},
     error::AppError,
-    health::{HealthRecordInput, SyncRequest},
+    health::HealthRecordInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -98,23 +98,19 @@ impl Database {
             return Err(AppError::Invalid("Invalid preference request ID"));
         }
         let connection_id = self.manual_connection(user).await?;
-        self.sync_health(
+        self.sync_observed_record(
             user,
-            SyncRequest {
-                connection_id,
-                batch_id: request.batch_id,
+            connection_id,
+            request.batch_id,
+            HealthRecordInput {
+                record_id: RECORD.into(),
+                source_id: SOURCE.into(),
                 record_type: "preferences".into(),
-                coverage_status: "observed".into(),
-                records: vec![HealthRecordInput {
-                    record_id: RECORD.into(),
-                    source_id: SOURCE.into(),
-                    record_type: "preferences".into(),
-                    start_at: 0,
-                    end_at: 0,
-                    version,
-                    deleted: false,
-                    payload: serde_json::to_value(&request.preferences)?,
-                }],
+                start_at: 0,
+                end_at: 0,
+                version,
+                deleted: false,
+                payload: serde_json::to_value(&request.preferences)?,
             },
         )
         .await?;

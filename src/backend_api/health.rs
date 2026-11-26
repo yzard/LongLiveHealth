@@ -123,6 +123,26 @@ impl Database {
         transaction.commit().await?;
         Ok(connection)
     }
+    pub(crate) async fn sync_observed_record(
+        &self,
+        user: &str,
+        connection_id: String,
+        batch_id: String,
+        record: HealthRecordInput,
+    ) -> Result<Value, AppError> {
+        self.sync_health(
+            user,
+            SyncRequest {
+                connection_id,
+                batch_id,
+                record_type: record.record_type.clone(),
+                coverage_status: "observed".into(),
+                records: vec![record],
+            },
+        )
+        .await
+    }
+
     pub async fn sync_health(
         &self,
         user_id: &str,

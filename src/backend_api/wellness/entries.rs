@@ -2,7 +2,7 @@
 use crate::{
     database::{Database, queries},
     error::AppError,
-    health::{ConnectionRequest, HealthRecordInput, StoredHealthRecord, SyncRequest},
+    health::{ConnectionRequest, HealthRecordInput, StoredHealthRecord},
 };
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -410,6 +410,26 @@ impl Database {
             .await?
             .connection_id)
     }
+    async fn sync_manual_entry(
+        &self,
+        user: &str,
+        batch_id: String,
+        record: HealthRecordInput,
+    ) -> Result<Value, AppError> {
+        let connection_id = self.manual_connection(user).await?;
+        let record_id = record.record_id.clone();
+        let result = self
+            .sync_observed_record(user, connection_id, batch_id, record)
+            .await?;
+        let row = sqlx::query_as::<_, StoredHealthRecord>(queries::WELLNESS_ENTRY)
+            .bind(user)
+            .bind(&record_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let record = row.map(entry_view).transpose()?;
+        Ok(json!({"sync":result,"record_id":record_id,"record":record}))
+    }
+
     pub async fn save_wellness_entry(
         &self,
         user: &str,
@@ -455,35 +475,21 @@ impl Database {
         }
         let kind = request.entry.kind();
         let payload = json!({"entry":request.entry,"timezone":request.timezone,"schema_version":1});
-        let connection_id = self.manual_connection(user).await?;
-        let result = self
-            .sync_health(
-                user,
-                SyncRequest {
-                    connection_id,
-                    batch_id: request.batch_id,
-                    record_type: kind.into(),
-                    coverage_status: "observed".into(),
-                    records: vec![HealthRecordInput {
-                        record_id: request.record_id.clone(),
-                        source_id: "longlivehealth".into(),
-                        record_type: kind.into(),
-                        start_at: request.at,
-                        end_at: request.at,
-                        version: request.version,
-                        deleted: false,
-                        payload,
-                    }],
-                },
-            )
-            .await?;
-        let row = sqlx::query_as::<_, StoredHealthRecord>(queries::WELLNESS_ENTRY)
-            .bind(user)
-            .bind(&request.record_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        let record = row.map(entry_view).transpose()?;
-        Ok(json!({"sync":result,"record_id":request.record_id,"record":record}))
+        self.sync_manual_entry(
+            user,
+            request.batch_id,
+            HealthRecordInput {
+                record_id: request.record_id,
+                source_id: "longlivehealth".into(),
+                record_type: kind.into(),
+                start_at: request.at,
+                end_at: request.at,
+                version: request.version,
+                deleted: false,
+                payload,
+            },
+        )
+        .await
     }
     pub async fn list_wellness_entries(
         &self,
@@ -553,36 +559,21 @@ impl Database {
         {
             return Err(AppError::Invalid("Invalid entry identifier or kind"));
         }
-        let connection_id = self.manual_connection(user).await?;
-        let record_id = request.record_id.clone();
-        let result = self
-            .sync_health(
-                user,
-                SyncRequest {
-                    connection_id,
-                    batch_id: request.batch_id,
-                    record_type: request.kind.clone(),
-                    coverage_status: "observed".into(),
-                    records: vec![HealthRecordInput {
-                        record_id: request.record_id,
-                        source_id: "longlivehealth".into(),
-                        record_type: request.kind,
-                        start_at: 0,
-                        end_at: 0,
-                        version: request.version,
-                        deleted: true,
-                        payload: json!({}),
-                    }],
-                },
-            )
-            .await?;
-        let row = sqlx::query_as::<_, StoredHealthRecord>(queries::WELLNESS_ENTRY)
-            .bind(user)
-            .bind(&record_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        let record = row.map(entry_view).transpose()?;
-        Ok(json!({"sync":result,"record_id":record_id,"record":record}))
+        self.sync_manual_entry(
+            user,
+            request.batch_id,
+            HealthRecordInput {
+                record_id: request.record_id,
+                source_id: "longlivehealth".into(),
+                record_type: request.kind,
+                start_at: 0,
+                end_at: 0,
+                version: request.version,
+                deleted: true,
+                payload: json!({}),
+            },
+        )
+        .await
     }
 }
 
