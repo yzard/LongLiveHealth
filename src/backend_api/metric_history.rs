@@ -2,7 +2,7 @@
 use crate::{
     database::{Database, queries},
     error::AppError,
-    reports::{ImportedBloodTestItem, REPORTED_METRIC_PREFIX, Source, TrendRequest, parse_time},
+    reports::{REPORTED_METRIC_PREFIX, TrendRequest, parse_time},
 };
 use futures_util::TryStreamExt;
 use serde::Deserialize;
@@ -427,21 +427,8 @@ fn append_health(
         } else {
             format!("{id}:{suffix}")
         };
-        let codes = candidate["code"]["coding"].as_array();
-        let matches: Vec<&str> = codes
-            .into_iter()
-            .flatten()
-            .filter(|coding| {
-                matches!(
-                    coding["system"].as_str(),
-                    Some("http://loinc.org" | "https://loinc.org")
-                )
-            })
-            .filter_map(|coding| {
-                coding["code"]
-                    .as_str()
-                    .and_then(crate::laboratory::loinc_metric)
-            })
+        let matches: Vec<_> = crate::clinical_labs::loinc_codes(candidate)
+            .filter_map(crate::laboratory::loinc_metric)
             .collect();
         if crate::clinical_labs::vitamin_d3_needs_review(candidate) {
             if metric == "vitamin_d_25_oh_d3" {
@@ -524,28 +511,7 @@ fn append_value(
         excluded.push(json!({"point_id":id,"reason":"non_numeric_result"}));
         return;
     };
-    let payload = ImportedBloodTestItem {
-        raw_lab_code: None,
-        raw_name: metric.into(),
-        raw_result,
-        raw_unit: unit.map(str::to_owned),
-        reference_range: None,
-        report_flag: None,
-        sampled_at: date.map(str::to_owned),
-        metric_id: Some(metric.into()),
-        source: Source {
-            page: 1,
-            quote: String::new(),
-            bounding_box: None,
-        },
-        notes: None,
-        ocr_mapping_note: None,
-        ocr_metric_candidate: None,
-        ocr_section_heading: None,
-        unmapped_choice: None,
-        ocr_new_metric: None,
-        ocr_normalization: None,
-    };
+    let payload = crate::clinical_labs::imported_result(metric, metric, raw_result, unit, date);
     let Some((value, unit)) = crate::laboratory::normalized(&payload) else {
         excluded.push(json!({"point_id":id,"reason":"incompatible_unit_or_value"}));
         return;

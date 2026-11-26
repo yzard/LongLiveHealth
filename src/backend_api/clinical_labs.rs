@@ -1,4 +1,5 @@
 //! Data-driven clinical items. Identity comes from codes, never a guessed analyte name.
+use crate::reports::{ImportedBloodTestItem, Source};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -161,28 +162,13 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
                             )
                         })
                 } else {
-                    crate::laboratory::normalized(&crate::reports::ImportedBloodTestItem {
-                        raw_lab_code: None,
-                        raw_name: name.clone(),
-                        raw_result: value.to_string(),
-                        raw_unit: Some(unit.into()),
-                        reference_range: None,
-                        report_flag: None,
-                        sampled_at: date.map(str::to_owned),
-                        metric_id: Some(metric.clone()),
-                        source: crate::reports::Source {
-                            page: 1,
-                            quote: String::new(),
-                            bounding_box: None,
-                        },
-                        notes: None,
-                        ocr_mapping_note: None,
-                        ocr_metric_candidate: None,
-                        ocr_section_heading: None,
-                        unmapped_choice: None,
-                        ocr_new_metric: None,
-                        ocr_normalization: None,
-                    })
+                    crate::laboratory::normalized(&imported_result(
+                        &metric,
+                        &name,
+                        value.to_string(),
+                        Some(unit),
+                        date,
+                    ))
                     .filter(|_| {
                         metric != "hba1c" || crate::laboratory::canonical_unit(unit) == Some("%")
                     })
@@ -288,6 +274,37 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
     groups
 }
 
+pub(crate) fn imported_result(
+    metric: &str,
+    name: &str,
+    raw: String,
+    unit: Option<&str>,
+    date: Option<&str>,
+) -> ImportedBloodTestItem {
+    ImportedBloodTestItem {
+        raw_lab_code: None,
+        raw_name: name.to_owned(),
+        raw_result: raw,
+        raw_unit: unit.map(str::to_owned),
+        reference_range: None,
+        report_flag: None,
+        sampled_at: date.map(str::to_owned),
+        metric_id: Some(metric.to_owned()),
+        source: Source {
+            page: 1,
+            quote: String::new(),
+            bounding_box: None,
+        },
+        notes: None,
+        ocr_mapping_note: None,
+        ocr_metric_candidate: None,
+        ocr_section_heading: None,
+        unmapped_choice: None,
+        ocr_new_metric: None,
+        ocr_normalization: None,
+    }
+}
+
 fn special_sample(
     candidate: &Value,
     metric: &str,
@@ -323,28 +340,13 @@ fn special_sample(
         crate::laboratory::qualitative_shape(&label)?;
         (label, unit)
     };
-    let payload = crate::reports::ImportedBloodTestItem {
-        raw_lab_code: None,
-        raw_name: name.to_owned(),
-        raw_result: raw.clone(),
-        raw_unit: (!unit.is_empty()).then(|| unit.to_owned()),
-        reference_range: None,
-        report_flag: None,
-        sampled_at: None,
-        metric_id: Some(metric.to_owned()),
-        source: crate::reports::Source {
-            page: 1,
-            quote: String::new(),
-            bounding_box: None,
-        },
-        notes: None,
-        ocr_mapping_note: None,
-        ocr_metric_candidate: None,
-        ocr_section_heading: None,
-        unmapped_choice: None,
-        ocr_new_metric: None,
-        ocr_normalization: None,
-    };
+    let payload = imported_result(
+        metric,
+        name,
+        raw.clone(),
+        (!unit.is_empty()).then_some(unit),
+        None,
+    );
     let custom = crate::laboratory::metric_definition(metric)
         .is_none()
         .then(|| crate::laboratory::LlhBloodTestItem {
@@ -386,7 +388,7 @@ fn has_value(value: &Value) -> bool {
         .is_some_and(|o| o.keys().any(|key| key.starts_with("value")))
 }
 
-fn loinc_codes(candidate: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn loinc_codes(candidate: &Value) -> impl Iterator<Item = &str> {
     candidate["code"]["coding"]
         .as_array()
         .into_iter()
