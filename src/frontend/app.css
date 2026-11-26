@@ -75,15 +75,11 @@ p, li { line-height: 1.65; }
 .account-name { overflow-wrap: anywhere; font-weight: 600; margin-bottom: 14px; }
 .workspace { min-width: 0; }
 .topbar { height: 78px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; padding: 0 48px; font-size: 13px; }
-.viewer-tag { border: 1px solid var(--line); padding: 5px 10px; border-radius: 20px; color: var(--muted); font-size: 11px; }
 main { max-width: 1280px; margin: 0 auto; padding: 42px 48px 72px; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 15px; padding: 28px; margin-bottom: 22px; overflow-wrap: anywhere; }
 .panel > h2 { margin-bottom: 18px; }
 .panel > p { margin-bottom: 18px; }
 .panel > h3 { margin: 28px 0 14px; }
-.controls { display: flex; gap: 22px; flex-wrap: wrap; align-items: end; }
-.controls h2 { width: 100%; margin-bottom: 0; }
-.controls .field { flex: 1; min-width: 200px; margin: 0; }
 .field { display: grid; gap: 8px; font-size: 13px; font-weight: 600; margin: 22px 0; }
 input, select, textarea { background: var(--surface); border: 1px solid #bccdc5; border-radius: 8px; padding: 12px; color: var(--ink); width: 100%; min-height: 44px; }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 22px; }
@@ -115,13 +111,6 @@ table tr:last-child td { border-bottom: 0; }
 details { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; }
 summary { cursor: pointer; color: var(--accent-deep); line-height: 1.7; font-size: 13px; overflow-wrap: anywhere; }
 pre { background: #f4f7f4; border-radius: 8px; padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; max-height: 440px; overflow: auto; }
-.chart { width: 100%; display: block; margin: 22px 0; overflow: visible; }
-.grid-line { stroke: #dce5e1; stroke-dasharray: 4 5; }
-.chart-label { fill: #607571; font-size: 12px; }
-.chart-line { fill: none; stroke: var(--accent); stroke-width: 2.5; }
-.chart-point { fill: var(--accent); stroke: white; stroke-width: 2; pointer-events: none; }
-.chart-hit { fill: transparent; stroke: transparent; cursor: pointer; }
-.chart-hit:hover, .chart-hit:focus { stroke: var(--accent); stroke-width: 2; outline: none; }
 .notice { border: 1px solid #b7d9c9; background: #eff7f1; border-radius: 9px; padding: 14px 18px; color: #254f3d; overflow-wrap: anywhere; }
 .workspace > .notice { margin: 24px 48px 0; }
 .error { background: #fff1eb; border-color: #dfbdaf; color: #883e24; }
@@ -179,29 +168,19 @@ pre { background: #f4f7f4; border-radius: 8px; padding: 18px; white-space: pre-w
   .preview-header { padding: 12px; gap: 10px; }
 }
 
-.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
 .metric-value { font-size: clamp(1.7rem, 3vw, 2.2rem); font-weight: 650; margin-block: 12px; }
-.metric-grid .panel { min-width: 0; }
-.metric-grid select { max-width: 100%; }
 
 textarea { resize: vertical; min-height: 80px; }
 input[type=checkbox] { width: 22px; min-height: 22px; accent-color: var(--accent); }
-.sparkline { margin: 18px 0; }
-.sparkline svg { width: 100%; display: block; }
-.sparkline figcaption { margin-top: 8px; }
 @media (prefers-color-scheme: dark) {
   :root { color-scheme: dark; --ink: #e6efec; --muted: #a4b8b1; --accent: #72cdbb; --accent-deep: #8edcca; --paper: #111b19; --surface: #1a2724; --line: #344943; }
   .sidebar, pre, .observation blockquote { background: #16231f; }
   .sidebar nav a[aria-current], button:hover, .button:hover, .report-icon, .badge { background: #28423a; color: var(--ink); border-color: var(--line); }
   .primary, .brand-mark { background: var(--accent); color: #102b24; }
   .primary:hover { background: var(--accent-deep); color: #102b24; }
-  .chart-label { fill: var(--muted); }
-  .grid-line { stroke: var(--line); }
-  .chart-point { stroke: var(--surface); }
   .notice { background: #193b2c; color: #c5e8d7; border-color: #3d6755; }
   .error { background: #42291f; color: #ffcfb7; border-color: #8d6651; }
   .skip-link { background: var(--surface); }
 }
 
-.controls > details { flex-basis: 100%; }
 .record-row { padding: 1rem 0; border-bottom: 1px solid var(--line); }

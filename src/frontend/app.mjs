@@ -336,19 +336,18 @@ async function reportView(id) {
   }
   if (data.context) panel.append(detail('Report context', data.context));
   for (const page of data.pages) panel.append(detail(`Recognized text · page ${page.page} · ${page.status}`, page.content));
-  for (const input of data.extraction_inputs) {
-    panel.append(actionButton(`View input evidence · page ${input.page}`, async () => {
+  function evidenceButton(label, title, path, request) {
+    return actionButton(label, async () => {
       const signal = controller.signal;
-      const evidence = await post('reports/input/get', { report_id: id, run_id: input.run_id, page: input.page });
-      if (!signal.aborted) panel.append(detail('Input evidence', evidence));
-    }, 'quiet'));
+      const evidence = await post(path, { report_id: id, ...request });
+      if (!signal.aborted) panel.append(detail(title, evidence));
+    }, 'quiet');
   }
-  for (const output of data.extraction_outputs) {
-    panel.append(actionButton(`View ${output.stage} reply · page ${output.page}`, async () => {
-      const signal = controller.signal;
-      const reply = await post('reports/extraction/get', { report_id: id, run_id: output.run_id, page: output.page, stage: output.stage });
-      if (!signal.aborted) panel.append(detail(`${output.stage} reply`, reply));
-    }, 'quiet'));
+  for (const {run_id, page} of data.extraction_inputs) {
+    panel.append(evidenceButton(`View input evidence · page ${page}`, 'Input evidence', 'reports/input/get', {run_id, page}));
+  }
+  for (const {run_id, page, stage} of data.extraction_outputs) {
+    panel.append(evidenceButton(`View ${stage} reply · page ${page}`, `${stage} reply`, 'reports/extraction/get', {run_id, page, stage}));
   }
   wrap.append(panel); return wrap;
 }
@@ -564,28 +563,64 @@ const logForms = {
   blood_pressure: [['systolic_mmhg', 'Systolic (mmHg)', 'required-number'], ['diastolic_mmhg', 'Diastolic (mmHg)', 'required-number'], ['pulse_bpm', 'Pulse (bpm)', 'number'], ['arm', 'Arm', ['unknown', 'left', 'right']], ['posture', 'Posture', ['unknown', 'seated', 'standing', 'supine']]],
   cycle: [['flow', 'Flow', ['none', 'spotting', 'light', 'medium', 'heavy']], ['context', 'Context', ['cycle', 'pregnancy', 'postpartum', 'perimenopause', 'unknown']], ['symptoms', 'Symptoms, one per line', 'lines']],
 };
+const namedFieldErrors = {
+  nutrients: 'Use unique nutrient names with nonnegative numbers.',
+  behaviors: 'Use a unique behavior name = yes or no on each line.',
+  measurements: 'Use unique names and one = per line.',
+  times: 'Use unique names and one = per line.',
+};
+
+function parseNamedFields(type, text) {
+  const values = Object.create(null);
+  for (const line of text ? text.split('\n') : []) {
+    const [name, raw, extra] = line.split('=').map(part => part.trim());
+    if (!name || raw === undefined || extra !== undefined || Object.hasOwn(values, name)) throw new Error(namedFieldErrors[type]);
+    if (type === 'nutrients') {
+      if (!raw || !Number.isFinite(Number(raw)) || Number(raw) < 0) throw new Error(namedFieldErrors[type]);
+      values[name] = Number(raw);
+    } else if (type === 'behaviors') {
+      if (!['yes', 'no'].includes(raw)) throw new Error(namedFieldErrors[type]);
+      values[name] = raw === 'yes';
+    } else if (type === 'times') {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) throw new Error('Use a 24-hour time in HH:MM format.');
+      const [hour, minute] = raw.split(':').map(Number);
+      values[name] = hour * 60 + minute;
+    } else {
+      const match = /^(\S+)\s+(.+)$/.exec(raw);
+      if (!match || !Number.isFinite(Number(match[1]))) throw new Error('Each measurement needs a number and an explicit unit.');
+      values[name] = {value: Number(match[1]), unit: match[2]};
+    }
+  }
+  return values;
+}
+
+function localDateTime(milliseconds) {
+  const date = new Date(milliseconds);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
 async function entriesView() {
   const wrap = el('div');
   const now = Math.floor(Date.now() / 1000);
   const result = await post('wellness/entries/list', { start_at: now - 30 * 86400, end_at: now + 86400, kind: null });
   const formPanel = section('Record an observation');
-  const kind = el('select');
-  for (const value of Object.keys(logForms)) { const option = el('option', value.replaceAll('_', ' ')); option.value = value; kind.append(option); }
+  const kinds = Object.keys(logForms);
+  const kind = select(kinds.map(value => [value, value.replaceAll('_', ' ')]), kinds[0]);
   formPanel.append(field('Log type', kind));
   const form = el('form'); formPanel.append(form); wrap.append(formPanel);
   let editing = null;
   function draw() {
     form.replaceChildren();
     const at = el('input'); at.type = 'datetime-local'; at.required = true;
-    const date = new Date(editing ? editing.at * 1000 : Date.now());
-    at.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    at.value = localDateTime(editing ? editing.at * 1000 : Date.now());
     form.append(field('Observed at', at));
     const inputs = new Map();
     const content = editing?.entry.content ?? {};
-    for (const [key, label, type] of [...logForms[kind.value], ['note', 'Notes', 'text']]) {
-      const input = el(Array.isArray(type) ? 'select' : ['nutrients', 'prescriptions', 'sets', 'behaviors', 'measurements', 'times', 'lines', 'text'].includes(type) ? 'textarea' : 'input');
-      if (Array.isArray(type)) for (const choice of type) { const option = el('option', choice); option.value = choice; input.append(option); }
-      else if (type.includes('number')) { input.type = 'number'; input.step = 'any'; input.min = '0'; }
+    const fields = [...logForms[kind.value], ['note', 'Notes', 'text']];
+    for (const [key, label, type] of fields) {
+      const input = Array.isArray(type) ? select(type.map(choice => [choice, choice]), type[0])
+        : el(['nutrients', 'prescriptions', 'sets', 'behaviors', 'measurements', 'times', 'lines', 'text'].includes(type) ? 'textarea' : 'input');
+      if (type.includes('number')) { input.type = 'number'; input.step = 'any'; input.min = '0'; }
       if (typeof type === 'string' && type.includes('datetime')) input.type = 'datetime-local';
       if (type.startsWith?.('required')) input.required = true;
       if (type === 'nutrients') input.value = Object.entries(content[key] ?? {}).map(([key, value]) => `${key} = ${value}`).join('\n');
@@ -595,7 +630,7 @@ async function entriesView() {
       else if (type === 'measurements') input.value = Object.entries(content[key] ?? {}).map(([name, item]) => `${name} = ${item.value} ${item.unit}`).join('\n');
       else if (type === 'times') input.value = Object.entries(content[key] ?? {}).map(([name, minute]) => `${name} = ${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`).join('\n');
       else if (type === 'lines') input.value = (content[key] ?? []).join('\n');
-      else if (typeof type === 'string' && type.includes('datetime') && content[key] != null) { const date = new Date(content[key] * 1000); input.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+      else if (typeof type === 'string' && type.includes('datetime') && content[key] != null) input.value = localDateTime(content[key] * 1000);
       else if (content[key] != null) input.value = content[key];
       inputs.set(key, input); form.append(field(label, input));
     }
@@ -607,16 +642,10 @@ async function entriesView() {
       event.preventDefault();
       action(save, async () => {
         const values = {};
-        for (const [key, , type] of [...logForms[kind.value], ['note', 'Notes', 'text']]) {
+        for (const [key, , type] of fields) {
           const text = inputs.get(key).value.trim();
-          if (type === 'nutrients') {
-            values[key] = Object.create(null);
-            for (const line of text ? text.split('\n') : []) {
-              const parts = line.split('=').map(part => part.trim());
-              if (parts.length !== 2 || !parts[0] || !parts[1] || !Number.isFinite(Number(parts[1])) || Number(parts[1]) < 0 || Object.hasOwn(values[key], parts[0])) throw new Error('Use unique nutrient names with nonnegative numbers.');
-              values[key][parts[0]] = Number(parts[1]);
-            }
-          } else if (type === 'prescriptions') values[key] = text ? text.split('\n').map(line => {
+          if (Object.hasOwn(namedFieldErrors, type)) values[key] = parseNamedFields(type, text);
+          else if (type === 'prescriptions') values[key] = text ? text.split('\n').map(line => {
             const parts = line.split(',').map(part => part.trim());
             if (parts.length !== 7) throw new Error('Each prescription needs seven comma-separated fields.');
             const block = {exercise: parts[0], equipment: parts[1]};
@@ -628,28 +657,7 @@ async function entriesView() {
             if (parts.length !== 3 || !parts[1] || !parts[2]) throw new Error('Each set needs an exercise, repetitions and kg.');
             return { exercise: parts[0], repetitions: Number(parts[1]), external_weight_kg: Number(parts[2]) };
           }) : [];
-          else if (type === 'behaviors') {
-            values[key] = Object.create(null);
-            for (const line of text ? text.split('\n') : []) {
-              const parts = line.split('=').map(s => s.trim());
-              if (parts.length !== 2 || !parts[0] || !['yes', 'no'].includes(parts[1]) || Object.hasOwn(values[key], parts[0])) throw new Error('Use a unique behavior name = yes or no on each line.');
-              values[key][parts[0]] = parts[1] === 'yes';
-            }
-          } else if (type === 'measurements' || type === 'times') {
-            values[key] = Object.create(null);
-            for (const line of text ? text.split('\n') : []) {
-              const parts = line.split('=').map(s => s.trim());
-              if (parts.length !== 2 || !parts[0] || Object.hasOwn(values[key], parts[0])) throw new Error('Use unique names and one = per line.');
-              if (type === 'times') {
-                if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(parts[1])) throw new Error('Use a 24-hour time in HH:MM format.');
-                const [hour, minute] = parts[1].split(':').map(Number); values[key][parts[0]] = hour * 60 + minute;
-              } else {
-                const match = /^(\S+)\s+(.+)$/.exec(parts[1]);
-                if (!match || !Number.isFinite(Number(match[1]))) throw new Error('Each measurement needs a number and an explicit unit.');
-                values[key][parts[0]] = {value: Number(match[1]), unit: match[2]};
-              }
-            }
-          } else if (type === 'lines') values[key] = text ? text.split('\n').map(v => v.trim()).filter(Boolean) : [];
+          else if (type === 'lines') values[key] = text ? text.split('\n').map(v => v.trim()).filter(Boolean) : [];
           else if (typeof type === 'string' && type.includes('datetime')) values[key] = text ? Math.floor(new Date(text).getTime()/1000) : null;
           else if (typeof type === 'string' && type.includes('number')) values[key] = text ? Number(text) : null;
           else values[key] = text;
@@ -725,8 +733,6 @@ async function sleepView() {
   panel.append(detail('Regularity inputs and method', regularity)); wrap.append(panel);
   return wrap;
 }
-
-
 
 function measurementRangePlot(rows, unit) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
