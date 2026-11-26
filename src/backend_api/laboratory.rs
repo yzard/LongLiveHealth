@@ -541,100 +541,12 @@ pub fn resolved_metric(payload: &ImportedBloodTestItem) -> Option<&str> {
 
 // Previously issued clinical IDs still open the corresponding history and guide.
 pub(crate) fn canonical_history_id(id: &str) -> &str {
-    match id {
-        "clinical:edd89ae78ca4fa80bef33fcbf1acceca239aba400eab37d16677d13d83293271" => {
-            "vitamin_d_25_oh_total"
-        }
-        "clinical:e4c1ef2c51dac3bd5240dc82556330573bee7e98f8fceefa03c70bf38cc9bf0d" => {
-            "vitamin_d_25_oh_d3"
-        }
-        "clinical:7ab8a8adb6b2f4ec5ec4cb6fe7c9842f952dfea139183dc8c21d15a887f1c44e" => {
-            "bun_creatinine_ratio"
-        }
-        "clinical:cba92749dfff0342bdf57a4ac09165636d5d94eb4695b2798c0bb9499782b817" => {
-            "serum_phosphate"
-        }
-        "clinical:599284c9549c3c631d6aee4ddabe2a400a698996e714ffe4cc69e767b6245417" => {
-            "thyroglobulin"
-        }
-        "clinical:a335f19f51d64583e1f1f6152dc993c69bdbd1147c4d35663472d81acc74e7da" => {
-            "serum_magnesium"
-        }
-        "clinical:e72d76d9f5efb4586c214350591df35164ed183acb1ead4ef5d79a15351775bb" => "intact_pth",
-        "clinical:34b9f612dde80cf147469fed472154062c0447037e31a5c11911bf2ff3f92702" => {
-            "vitamin_d_25_oh_total"
-        }
-        "clinical:c4984e4189742ffb054258b800419c3906005e3971d0832dddb9f0feb36853e8" => {
-            "immature_granulocyte_percent"
-        }
-        "clinical:97c1cdd6c36b505ad71b6bbe8bac2b9a796f533334789167af0c52d4c4ffa0a6" => {
-            "immature_granulocyte_percent"
-        }
-        "clinical:96feb2056ce4641c5589c7dcabebbb4c6c95eea22df875b679d3f5d8a76b27ab" => {
-            "immature_granulocyte_count"
-        }
-        "clinical:4241c2d11b7ae792427a06df0264b577e9be832cec44e96ea28722efe90b683e" => {
-            "immature_granulocyte_count"
-        }
-        "clinical:b9eea2a3f386e9c03fa55e1b9dd53f349c18f4d5b0ea10ce29617c7d2ec6ce9f" => "nrbc_count",
-        "clinical:cf87113870a5059412204cf0a62f8a31e468ed871a65b456587ea90af92a4a52" => "nrbc_count",
-        "clinical:ef3b2d1f3d722a6d1b7d3306571a53a84560630f527c8127befcebbd735aa509" => {
-            "nrbc_per_100_wbc"
-        }
-        "clinical:555ca6941f1883ed87ef6c5d94efd02be40988630cd977af992cd7cdd70e1745" => {
-            "nrbc_per_100_wbc"
-        }
-        "clinical:55124fbe978a39e61c77ee3f4cd239186a4b8ca18e7f2a5c1b59f0dca8d25bb4" => "total_t4",
-        "clinical:9e8b162ad7697935375292af498020eb5f88e2c1fcd33ecdc00b6b0e330f9d38" => "total_t4",
-        "clinical:a7b43dc3c8d5f7e235d51d77d681a51e7964423767703202a66600a47f822083" => "ldh",
-        "clinical:0b0389fdf2077f4ccedd0f7d3a116bad2518123457e5b039bee9cea9b891e22e" => {
-            "vldl_cholesterol"
-        }
-        "clinical:150e1bcf73eb2b02af4f4a12400b00184e19c602e9321a533812e76ee610a355" => {
-            "ldl_hdl_ratio"
-        }
-        "clinical:f8c69c3356489bd567bd37e74055adfe26ec63693de99dc8742c463e6bfcca28" => {
-            "triglyceride_hdl_ratio"
-        }
-        "clinical:5402913b367638561a621a92e8839c87d305408498de198468a9726488876473" => {
-            "hdl_percent_total_cholesterol"
-        }
-        "clinical:ff6cde80d22d3f74637044c84573981e38a7f8f13e3258c000657b3855c7caf1" => {
-            "cholesterol_hdl_ratio"
-        }
-        "clinical:90acdb43a32563d5bcf1cfc436cc7b08cd9c729a622d52c4f7a349217a4a0849" => "uric_acid",
-        "clinical:a3f6426d0f2a32653bfc74abe5f3e13dc107b53e9c3933442a41b752fac87a44" => "ggt",
-        "clinical:a9764002077ab758442a8b2539ec96a9f2989e4e82644777d14a92d9e2508434" => "iron",
-        "clinical:9c522152e76d3760632a607854467165bffa6487b5f6704f2ed3ceb98459fd0d" => {
-            "tpo_antibodies"
-        }
-        "clinical:723c7b05071903e5de445ebd3174b6dd48c9ef0533909188c8b0bf9755b7b89f" => "hba1c",
-        "clinical:416205bd8baed739ad01aa8c9655da446f3e82199e28a706ba5784981f15adfa" => {
-            "urine_ketones"
-        }
-        "clinical:57319cf6b1370f896c84139f6e53269381db6ae8ef787fd3a941552e8c60656d" => {
-            "urine_occult_blood"
-        }
-        "clinical:7f7ed81d79f6c5ccdd17ad2ee569f81cf617e87cfa6d0022b61ac7385f669bde" => {
-            "urine_nitrite"
-        }
-        "clinical:cf226eab3c008056dc22a1524a39e259254f6b42c0c4a4503bfb8bbdddd6c25e" => {
-            "urine_leukocyte_esterase"
-        }
-        "clinical:52aed447c69feda115b0c0471bea884a6e43e2b45a04e042198698bbd8aab0be" => {
-            "urine_color"
-        }
-        "clinical:8a5e596909d99ca2fa3a06b13de89685a660123799fff0fcb394269962644975" => {
-            "urine_protein"
-        }
-        "clinical:e0af1aba74298311164659889f0699fbfd955aa8ad37a23a522f58dc1076bd55" => {
-            "urine_glucose"
-        }
-        "clinical:d3bfe87fd4799952812ba33e66827d3ea23adf78c439ceaaf210b75771cd7159" => {
-            "urine_hyaline_casts"
-        }
-        _ => id,
-    }
+    static ALIASES: std::sync::LazyLock<std::collections::BTreeMap<&str, &str>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("clinical_history_aliases.json"))
+                .expect("valid historical clinical IDs")
+        });
+    ALIASES.get(id).copied().unwrap_or(id)
 }
 
 pub(crate) fn resolved_report_metric<'a>(
