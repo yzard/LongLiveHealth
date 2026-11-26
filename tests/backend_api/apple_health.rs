@@ -1,6 +1,5 @@
 use longlivehealth::{
     apple_health::{definitions, normalize, projection},
-    health::ConnectionRequest,
     wellness::measurement_chart::{HistoryRequest, Request},
 };
 use serde_json::json;
@@ -32,17 +31,7 @@ fn apple_units_are_dimensionally_checked_and_percent_is_not_scaled_twice() {
 async fn every_apple_quantity_is_queryable_and_catalog_excludes_administrative_types() {
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "all-apple").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     for d in definitions().iter().filter(|d| d.family == "quantity") {
         let value = if ["body_fat", "oxygen_saturation"].contains(&d.kind.as_str()) {
             0.5
@@ -121,17 +110,7 @@ async fn every_apple_quantity_is_queryable_and_catalog_excludes_administrative_t
 async fn quantity_series_backfill_keeps_each_sample_and_replay_identity() {
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "all-series").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let kind = "HKQuantityTypeIdentifierWalkingStepLength";
     let make = || {
         let mut record = crate::health_batch::record(
@@ -197,17 +176,7 @@ async fn health_event_history_is_paged_and_account_scoped() {
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "events").await;
     let other = crate::add_user(&state, "other-events").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let kind = "HKCategoryTypeIdentifierAppleStandHour";
     let records = (0..120)
         .map(|i| {

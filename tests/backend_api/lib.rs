@@ -154,6 +154,23 @@ pub fn configured_template() -> String {
         )
 }
 
+pub async fn connect_platform(
+    database: &longlivehealth::database::Database,
+    user: &str,
+    platform: &str,
+) -> longlivehealth::health::Connection {
+    database
+        .create_connection(
+            user,
+            longlivehealth::health::ConnectionRequest {
+                platform: platform.into(),
+                installation_id: uuid::Uuid::new_v4().to_string(),
+            },
+        )
+        .await
+        .unwrap()
+}
+
 pub async fn add_user(state: &AppState, username: &str) -> longlivehealth::models::User {
     let hash = hash_password("correct-password-123".into()).await.unwrap();
     state

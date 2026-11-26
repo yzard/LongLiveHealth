@@ -2,10 +2,7 @@ use crate::{
     add_user, fixture,
     health_batch::{batch, record},
 };
-use longlivehealth::{
-    health::ConnectionRequest,
-    wellness::{component_projection, measurement_chart::Request},
-};
+use longlivehealth::wellness::{component_projection, measurement_chart::Request};
 use serde_json::json;
 
 #[tokio::test]
@@ -13,17 +10,7 @@ async fn paired_chart_resolves_exact_children_and_preserves_period_and_account_b
     let (_dir, state) = fixture().await;
     let user = add_user(&state, "alice").await;
     let other = add_user(&state, "bob").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     for (kind, id, payload) in [
         (
             "blood_pressure_systolic",

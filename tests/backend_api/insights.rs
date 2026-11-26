@@ -152,10 +152,7 @@ async fn empty_archive_reports_missing_inputs_without_inventing_risk_or_health_v
 
 #[tokio::test]
 async fn integrated_snapshot_uses_confirmed_labs_paired_pressure_and_report_ranges() {
-    use longlivehealth::{
-        health::ConnectionRequest,
-        reports::{ReportResultChange, ReportSubmission},
-    };
+    use longlivehealth::reports::{ReportResultChange, ReportSubmission};
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "insights-inputs").await;
     let now = longlivehealth::authentication::now().unwrap();
@@ -250,17 +247,7 @@ async fn integrated_snapshot_uses_confirmed_labs_paired_pressure_and_report_rang
         .await
         .unwrap();
     state.database.save_wellness_preferences(&user.user_id,serde_json::from_value(json!({"expected_version":0,"batch_id":uuid::Uuid::new_v4().to_string(),"preferences":{"reference_profile":{"birth_date":"1971-01-01","reference_sex":"male"},"cardiovascular":context(),"source_aliases":{},"source_priority":{},"sleep_target_minutes":420}})).unwrap()).await.unwrap();
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     for (kind, id, payload) in [
         (
             "blood_pressure_systolic",

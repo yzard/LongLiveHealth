@@ -79,20 +79,11 @@ fn health_connect_invalid_stage_range_is_rejected() {
 
 #[tokio::test]
 async fn stored_health_connect_stages_reach_overview_without_midnight_truncation() {
-    use longlivehealth::health::{ConnectionRequest, HealthRecordInput, SyncRequest};
+    use longlivehealth::health::{HealthRecordInput, SyncRequest};
     let (_dir, state) = crate::fixture().await;
     let user = crate::add_user(&state, "sleep-owner").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "health_connect".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection =
+        crate::connect_platform(&state.database, &user.user_id, "health_connect").await;
     let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
     let start = at("2026-10-30T23:00:00-04:00");
     let end = start + 8 * 3600;

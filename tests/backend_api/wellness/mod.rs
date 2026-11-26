@@ -314,17 +314,7 @@ async fn reserved_connections_cannot_bypass_domain_validation() {
         .0,
         StatusCode::BAD_REQUEST
     );
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            longlivehealth::health::ConnectionRequest {
-                platform: "manual".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "manual").await;
     assert_eq!(crate::request(&app,"/api/v1/health/sync",Some(&token),json!({"connection_id":connection.connection_id,"batch_id":uuid::Uuid::new_v4(),"record_type":"journal","coverage_status":"observed","records":[]})).await.0,StatusCode::BAD_REQUEST);
 }
 
@@ -666,23 +656,13 @@ async fn preferences_are_versioned_isolated_and_preserve_source_fallbacks() {
 #[tokio::test]
 async fn device_series_keeps_sources_and_uses_actual_healthkit_percentage_units() {
     use longlivehealth::{
-        health::{ConnectionRequest, HealthRecordInput, SyncRequest},
+        health::{HealthRecordInput, SyncRequest},
         wellness::series::SeriesRequest,
     };
     let (_directory, state) = crate::fixture().await;
     let alice = crate::add_user(&state, "series-alice").await;
     let bob = crate::add_user(&state, "series-bob").await;
-    let connection = state
-        .database
-        .create_connection(
-            &alice.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &alice.user_id, "apple_health").await;
     for (kind, unit, samples) in [
         (
             "blood_glucose",
@@ -875,22 +855,12 @@ async fn review_keeps_missing_nutrition_unknown_and_observed_strength_separate()
 #[tokio::test]
 async fn timeline_pages_equal_timestamps_without_loss_and_rejects_stale_cursor() {
     use longlivehealth::{
-        health::{ConnectionRequest, HealthRecordInput, SyncRequest},
+        health::{HealthRecordInput, SyncRequest},
         wellness::timeline::{Cursor, TimelineRequest},
     };
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "timeline").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     state
         .database
         .sync_health(
@@ -1571,23 +1541,13 @@ fn nutrition_targets_preserve_zero_and_missing_values() {
 async fn specialty_views_page_samples_decode_fhir_and_never_resolve_another_source() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use longlivehealth::{
-        health::{ConnectionRequest, HealthRecordInput, SyncRequest},
+        health::{HealthRecordInput, SyncRequest},
         wellness::records::{GetRequest, ListRequest},
     };
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "specialty").await;
     let other = crate::add_user(&state, "specialty-other").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let resource = json!({"resourceType":"MedicationStatement","status":"active","medicationCodeableConcept":{"text":"Synthetic medication"},"text":{"div":"<script>not executable</script>"}});
     for (kind, id, source, payload) in [
         (
@@ -2368,22 +2328,10 @@ async fn three_year_minute_history_query_benchmark() {
 
 #[tokio::test]
 async fn weekly_query_chunks_preserve_sleep_across_the_chunk_boundary() {
-    use longlivehealth::health::{
-        AggregateRequest, ConnectionRequest, HealthRecordInput, SyncRequest,
-    };
+    use longlivehealth::health::{AggregateRequest, HealthRecordInput, SyncRequest};
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "chunk-sleep").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     state
         .database
         .sync_health(
@@ -2463,20 +2411,10 @@ mod steps;
 
 #[tokio::test]
 async fn heart_series_preserves_subsample_times_and_reindexes_existing_originals() {
-    use longlivehealth::health::{ConnectionRequest, HealthRecordInput, SyncRequest};
+    use longlivehealth::health::{HealthRecordInput, SyncRequest};
     let (directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "heart-samples").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     state.database.sync_health(&user.user_id, SyncRequest {
         connection_id: connection.connection_id, batch_id: uuid::Uuid::new_v4().to_string(),
         record_type: "heart_rate".into(), coverage_status: "observed".into(),
@@ -2540,20 +2478,10 @@ fn daily_chart_units_do_not_depend_on_today_or_source_selection() {
 
 #[tokio::test]
 async fn every_daily_kind_survives_sql_projection_into_chart_ranges() {
-    use longlivehealth::health::{ConnectionRequest, HealthRecordInput, SyncRequest};
+    use longlivehealth::health::{HealthRecordInput, SyncRequest};
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "daily-query-matrix").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     for kind in longlivehealth::wellness::KINDS {
         let unit = longlivehealth::health::daily_unit(kind).unwrap();
         state
@@ -2604,21 +2532,11 @@ async fn every_daily_kind_survives_sql_projection_into_chart_ranges() {
 
 #[tokio::test]
 async fn full_sleep_history_keeps_old_devices_and_excludes_in_bed_only_samples() {
-    use longlivehealth::health::{ConnectionRequest, HealthRecordInput, SyncRequest};
+    use longlivehealth::health::{HealthRecordInput, SyncRequest};
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "full-sleep").await;
     let other = crate::add_user(&state, "other-sleep").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let mut records = Vec::new();
     for (id, date, category) in [
         ("old-watch", "2020-01-01", 1),
@@ -3042,18 +2960,8 @@ async fn historical_records_are_newest_first_across_source_and_page_boundaries()
     use longlivehealth::wellness::records::ListRequest;
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "history-order").await;
-    use longlivehealth::health::{ConnectionRequest, HealthRecordInput, SyncRequest};
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    use longlivehealth::health::{HealthRecordInput, SyncRequest};
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     state
         .database
         .sync_health(

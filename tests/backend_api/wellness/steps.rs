@@ -122,23 +122,13 @@ fn steps_aggregate_preserves_source_charts_and_combines_local_dst_day() {
 #[tokio::test]
 async fn steps_daily_view_reads_device_names_and_replaces_old_cached_algorithm() {
     use longlivehealth::{
-        health::{ConnectionRequest, HealthRecordInput, SyncRequest},
+        health::{HealthRecordInput, SyncRequest},
         wellness::DayRequest,
     };
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "steps-intervals").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let start = longlivehealth::reports::parse_time("2026-10-05").unwrap();
     let records = [
         ("z-watch", "Apple Watch", 0, 100, 1000.0),

@@ -53,17 +53,7 @@ async fn slow_health_bodies_are_bounded_before_buffering_and_cancellation_releas
         caller.abort();
         assert!(caller.await.unwrap_err().is_cancelled());
     }
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            longlivehealth::health::ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let input = serde_json::to_value(super::health_batch::batch(
         &connection.connection_id,
         vec![],
@@ -98,17 +88,7 @@ async fn coverage_response_is_complete_over_http_with_a_post_body() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "coverage-http").await;
     let token = token(&state, "coverage-http").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            longlivehealth::health::ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     for i in 0..300 {
         state
             .database

@@ -2,7 +2,7 @@ use crate::{add_user, archive, fixture, observation_payload, seed_legacy_submitt
 use base64::{Engine, engine::general_purpose::STANDARD};
 use longlivehealth::reports::ReportResultStatus;
 use longlivehealth::{
-    health::{ConnectionRequest, HealthRecordInput, SyncRequest},
+    health::{HealthRecordInput, SyncRequest},
     metric_history::{HistoryRequest, history},
     reports::{NewMetric, ReportResultChange, ReportSubmission, UnmappedChoice},
 };
@@ -446,17 +446,7 @@ async fn metric_history_preserves_three_sources_normalizes_and_isolates_users() 
             .unwrap();
         assert_eq!(response["context"]["source_name"], name);
     }
-    let connection = state
-        .database
-        .create_connection(
-            &alice.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &alice.user_id, "apple_health").await;
     let fhir = json!({"resourceType":"Observation","status":"final", "effectiveDateTime":"2026-08-02T12:00:00Z",
         "code":{"coding":[{"system":"http://loinc.org","code":"2089-1"}]},
         "valueQuantity":{"value":3.0,"code":"mmol/L","system":"http://unitsofmeasure.org"}});
@@ -620,17 +610,7 @@ async fn quantity_glucose_and_clinical_component_share_report_units_and_dates() 
         )
         .await
         .unwrap();
-    let connection = state
-        .database
-        .create_connection(
-            &alice.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &alice.user_id, "apple_health").await;
     let panel = json!({"resourceType":"Observation","status":"final","effectiveDateTime":"2026-08-03T00:00:00Z",
         "component":[{"code":{"coding":[{"system":"http://loinc.org","code":"2345-7"}]},
             "valueQuantity":{"value":5.5,"code":"mmol/L","system":"http://unitsofmeasure.org"}}]});
@@ -725,17 +705,7 @@ async fn quantity_glucose_and_clinical_component_share_report_units_and_dates() 
 async fn known_clinical_metrics_plot_their_own_records_without_unrelated_exclusions() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "chart-matrix").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let codes = [
         "2093-3", "2089-1", "2085-9", "2571-8", "1884-6", "4548-4", "2345-7", "718-7", "2160-0",
         "2276-4", "1751-7", "1988-5", "736-9", "787-2", "788-0", "6768-6", "6690-2",
@@ -823,17 +793,7 @@ async fn browse_discovers_clinical_items_groups_codes_and_retains_text_and_bound
     let (_directory, state) = fixture().await;
     let alice = add_user(&state, "clinical-browse").await;
     let bob = add_user(&state, "other-browse").await;
-    let connection = state
-        .database
-        .create_connection(
-            &alice.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &alice.user_id, "apple_health").await;
     let base = json!({"resourceType":"Observation","status":"final","effectiveDateTime":"2026-08-03T00:00:00Z",
         "code":{"text":"Calcium","coding":[{"system":"http://loinc.org","code":"17861-6","display":"Calcium"}]},
         "valueQuantity":{"value":9.5,"unit":"mg/dL","system":"http://unitsofmeasure.org"}});
@@ -939,17 +899,7 @@ async fn browse_discovers_clinical_items_groups_codes_and_retains_text_and_bound
 async fn equivalent_clinical_units_coalesce_display_but_keep_originals_and_distinct_results() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "unit-grouping").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let cases = [
         (
             "basophils",
@@ -1062,17 +1012,7 @@ async fn equivalent_clinical_units_coalesce_display_but_keep_originals_and_disti
 async fn exact_unitless_clinical_results_plot_but_text_and_thresholds_do_not() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "unitless-results").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let mut records = Vec::new();
     for (id, value) in [
         ("numeric", json!({"valueQuantity":{"value":12}})),
@@ -1221,17 +1161,7 @@ async fn browse_unifies_sodium_sources_and_excludes_workflow_fields() {
         )
         .await
         .unwrap();
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let specifications = [
         (
             "Sodium",
@@ -1806,17 +1736,7 @@ async fn browse_hides_drafts_but_reports_keep_review_issues() {
 async fn browse_unifies_total_vitamin_d_without_combining_its_fractions() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "vitamin-d-browse").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let mut records = Vec::new();
     for (id, name, code, status, quest, value, unit) in [
         (
@@ -2111,17 +2031,7 @@ fn catalog_normalizes_reviewed_report_aliases_and_units() {
 async fn blood_count_aliases_join_pdf_and_clinical_history() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "blood-count-aliases").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let tests = [
         (
             "Imm Gran Abs",
@@ -2240,17 +2150,7 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
     let (_directory, state) = fixture().await;
     let alice = add_user(&state, "alice").await;
     let bob = add_user(&state, "bob").await;
-    let connection = state
-        .database
-        .create_connection(
-            &alice.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &alice.user_id, "apple_health").await;
     let clinical = json!({
         "resourceType": "Observation", "status": "final", "effectiveDateTime": "2026-08-02T12:00:00Z",
         "code": {"text": "Direct bilirubin", "coding": [{"system": "http://loinc.org", "code": "1968-7"}]},

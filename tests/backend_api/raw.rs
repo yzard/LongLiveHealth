@@ -1,7 +1,7 @@
 use crate::{add_user, fixture};
 use axum::http::StatusCode;
 use longlivehealth::{
-    health::{ConnectionRequest, HealthRecordInput, SyncRequest},
+    health::{HealthRecordInput, SyncRequest},
     models::ListRequest,
 };
 use serde_json::{Value, json};
@@ -15,17 +15,7 @@ async fn raw_health_is_indexed_replayable_exported_isolated_and_deleted() {
     let other_token = crate::token(&state, "bob").await;
     let app = longlivehealth::app::create_application(state.clone());
     for platform in ["apple_health", "health_connect"] {
-        let connection = state
-            .database
-            .create_connection(
-                &user.user_id,
-                ConnectionRequest {
-                    platform: platform.into(),
-                    installation_id: uuid::Uuid::new_v4().to_string(),
-                },
-            )
-            .await
-            .unwrap();
+        let connection = crate::connect_platform(&state.database, &user.user_id, platform).await;
         let record = HealthRecordInput {
             record_id: "raw-sample".into(),
             source_id: "original-device".into(),
@@ -229,17 +219,7 @@ async fn report_source_groups_originals_and_source_changes_preserve_bytes() {
 async fn category_frames_retain_versions_and_deletions_and_recover_failed_commit() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "frames").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let batch = |records| SyncRequest {
         connection_id: connection.connection_id.clone(),
         batch_id: uuid::Uuid::new_v4().to_string(),

@@ -2,7 +2,7 @@ use crate::{
     add_user, fixture,
     health_batch::{batch, record},
 };
-use longlivehealth::{health::ConnectionRequest, insights::history};
+use longlivehealth::insights::history;
 use serde_json::json;
 
 #[tokio::test]
@@ -10,17 +10,7 @@ async fn insight_histories_preserve_complete_history_explicit_pairs_and_account_
     let (_dir, state) = fixture().await;
     let user = add_user(&state, "alice").await;
     let other = add_user(&state, "bob").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     state.database.save_wellness_preferences(&user.user_id, serde_json::from_value(json!({
         "expected_version":0,"batch_id":uuid::Uuid::new_v4().to_string(),
         "preferences":{"reference_profile":{"birth_date":"1980-01-01","reference_sex":"male"},"source_aliases":{},"source_priority":{},"sleep_target_minutes":420}

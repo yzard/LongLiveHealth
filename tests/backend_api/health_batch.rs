@@ -1,5 +1,5 @@
 use crate::{add_user, fixture};
-use longlivehealth::health::{ConnectionRequest, HealthRecordInput, SyncRequest};
+use longlivehealth::health::{HealthRecordInput, SyncRequest};
 use serde_json::json;
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 
@@ -29,17 +29,7 @@ pub fn batch(connection: &str, records: Vec<HealthRecordInput>) -> SyncRequest {
 async fn streaming_digest_matches_existing_canonical_bytes_and_invalid_late_record_is_atomic() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "alice").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let input = batch(
         &connection.connection_id,
         vec![record(
@@ -109,17 +99,7 @@ async fn streaming_digest_matches_existing_canonical_bytes_and_invalid_late_reco
 async fn large_individual_payload_upload_replay_and_read_are_lossless() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "alice").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let payload = json!({"blob":"x".repeat(41 * 1024 * 1024)});
     let input = batch(
         &connection.connection_id,
@@ -149,17 +129,7 @@ async fn large_individual_payload_upload_replay_and_read_are_lossless() {
 async fn large_batches_have_no_record_count_ceiling_and_invalid_tail_is_atomic() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "batch-limit").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let mut connection_sql = SqliteConnection::connect_with(
         &SqliteConnectOptions::new().filename(state.config.data_dir.join("database.sqlite")),
     )
@@ -200,17 +170,8 @@ async fn large_batches_have_no_record_count_ceiling_and_invalid_tail_is_atomic()
 async fn originals_stage_without_writer_lock_and_publication_failure_rolls_back() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "staging").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "health_connect".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection =
+        crate::connect_platform(&state.database, &user.user_id, "health_connect").await;
     let mut sql = SqliteConnection::connect_with(
         &SqliteConnectOptions::new().filename(state.config.data_dir.join("database.sqlite")),
     )
@@ -304,17 +265,7 @@ async fn sync_disk_benchmark() {
         .try_init();
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "benchmark").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     for run in 0..3 {
         let input = batch(
             &connection.connection_id,
@@ -340,17 +291,7 @@ async fn apple_archive_representation_changes_do_not_duplicate_originals_or_curr
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "alice").await;
     for platform in ["apple_health", "health_connect"] {
-        let connection = state
-            .database
-            .create_connection(
-                &user.user_id,
-                ConnectionRequest {
-                    platform: platform.into(),
-                    installation_id: uuid::Uuid::new_v4().to_string(),
-                },
-            )
-            .await
-            .unwrap();
+        let connection = crate::connect_platform(&state.database, &user.user_id, platform).await;
         let payload = |data: &str, value: i64| json!({"value":value,"unit":"count","raw_archive":{"format":"nskeyedarchiver-secure-v1","encoding":"base64","data":data}});
         state
             .database
@@ -443,17 +384,7 @@ async fn apple_archive_representation_changes_do_not_duplicate_originals_or_curr
 async fn query_projection_keeps_details_in_raw_and_matches_offline_digest() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "alice").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let payload = json!({"value":3.5,"unit":"count","series":[1,1.0,-0.0,9007199254740993_i64,"µ 中文",true,null],
         "device":{"name":"Watch"},"raw_archive":{"format":"nskeyedarchiver-secure-v1","encoding":"base64","data":"YQ=="}});
     state
@@ -509,17 +440,7 @@ async fn query_projection_keeps_details_in_raw_and_matches_offline_digest() {
 async fn sync_http_accepts_a_batch_larger_than_forty_mib() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "large-http").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let token = crate::token(&state, "large-http").await;
     let router = longlivehealth::app::create_application(state.clone());
     let records: Vec<_> = (0..2)
@@ -536,17 +457,7 @@ async fn sync_http_accepts_a_batch_larger_than_forty_mib() {
 async fn mixed_http_batch_is_atomic_replayable_and_updates_each_type() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "mixed-http").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let token = crate::token(&state, "mixed-http").await;
     let router = longlivehealth::app::create_application(state.clone());
     let records: Vec<_> = (0..10_000)
@@ -606,17 +517,7 @@ async fn mixed_http_batch_is_atomic_replayable_and_updates_each_type() {
 async fn identical_ecg_archive_accepts_adjacent_float_but_rejects_changed_measurements() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "ecg-roundtrip").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let original = json!({"raw_archive":{"format":"nskeyedarchiver-secure-v1","data":"same-immutable-archive"},
         "series":[{"lead_i_volts":0.0001,"time_since_start":1.0}], "source_name":"watch"});
     let make = |payload| {
@@ -676,17 +577,7 @@ async fn identical_ecg_archive_accepts_adjacent_float_but_rejects_changed_measur
 async fn medication_fractional_versions_preserve_raw_and_order_updates() {
     let (_directory, state) = fixture().await;
     let user = add_user(&state, "medication").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let token = crate::token(&state, "medication").await;
     let router = longlivehealth::app::create_application(state.clone());
     let make = |version: f64, value: i64| {

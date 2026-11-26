@@ -558,7 +558,7 @@ async fn pdf_rendering_and_independent_ocr_service_create_reviewable_rows() {
     let (_directory, mut state) = fixture().await;
     let user = add_user(&state, "alice").await;
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use longlivehealth::health::{ConnectionRequest, HealthRecordInput, SyncRequest};
+    use longlivehealth::health::{HealthRecordInput, SyncRequest};
     use serde_json::json;
     let mut alice_metric = None;
     let bob = add_user(&state, "bob").await;
@@ -567,17 +567,8 @@ async fn pdf_rendering_and_independent_ocr_service_create_reviewable_rows() {
         (&user, "eGFR (historical MDRD)"),
         (&bob, "Other account marker"),
     ] {
-        let connection = state
-            .database
-            .create_connection(
-                &account.user_id,
-                ConnectionRequest {
-                    platform: "apple_health".into(),
-                    installation_id: uuid::Uuid::new_v4().to_string(),
-                },
-            )
-            .await
-            .unwrap();
+        let connection =
+            crate::connect_platform(&state.database, &account.user_id, "apple_health").await;
         let record_type = "HKClinicalTypeIdentifierLabResultRecord";
         let fhir = json!({
             "resourceType":"Observation", "status":"final",

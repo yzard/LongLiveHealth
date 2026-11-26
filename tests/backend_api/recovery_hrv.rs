@@ -1,5 +1,4 @@
 use longlivehealth::{
-    health::ConnectionRequest,
     recovery_hrv::{KIND, projection},
     wellness::measurement_chart::{HistoryRequest, Request},
 };
@@ -34,17 +33,7 @@ async fn recovery_hrv_projects_new_and_archived_records_without_replay_conflicts
     let (_directory, state) = crate::fixture().await;
     let user = crate::add_user(&state, "recovery").await;
     let other = crate::add_user(&state, "other-recovery").await;
-    let connection = state
-        .database
-        .create_connection(
-            &user.user_id,
-            ConnectionRequest {
-                platform: "apple_health".into(),
-                installation_id: uuid::Uuid::new_v4().to_string(),
-            },
-        )
-        .await
-        .unwrap();
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
     let make = || {
         let mut records = Vec::new();
         for (id, kind, raw) in [

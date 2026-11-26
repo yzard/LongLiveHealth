@@ -161,17 +161,8 @@ async fn reference_api_requires_auth_and_uses_only_current_users_profile() {
         add_user(&state, "bob").await,
     ];
     for user in users {
-        let connection = state
-            .database
-            .create_connection(
-                &user.user_id,
-                longlivehealth::health::ConnectionRequest {
-                    platform: "apple_health".into(),
-                    installation_id: uuid::Uuid::new_v4().to_string(),
-                },
-            )
-            .await
-            .unwrap();
+        let connection =
+            crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
         let mut record =
             crate::health_batch::record("fitness", json!({"value":42,"unit":"ml/kg*min"}));
         record.record_type = "vo2_max".into();
