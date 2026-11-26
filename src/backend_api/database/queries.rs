@@ -483,7 +483,10 @@ VALUES (?
      , ?)
 "#;
 
-pub const FILE_BY_UPLOAD: &str = r#"
+macro_rules! file_query {
+    ($filter:literal) => {
+        concat!(
+            r#"
 SELECT file_id
      , upload_id
      , relative_path
@@ -497,44 +500,21 @@ SELECT file_id
      , created_at
   FROM raw_files
  WHERE user_id = ?
-   AND upload_id = ?
-"#;
+   AND "#,
+            $filter
+        )
+    };
+}
 
-pub const FILE_BY_ID: &str = r#"
-SELECT file_id
-     , upload_id
-     , relative_path
-     , processing_path
-     , processing_sha256
-     , original_name
-     , content_type
-     , sha256
-     , byte_count
-     , page_count
-     , created_at
-  FROM raw_files
- WHERE user_id = ?
-   AND file_id = ?
-"#;
+pub const FILE_BY_UPLOAD: &str = file_query!("upload_id = ?");
 
-pub const LIST_FILES: &str = r#"
-SELECT file_id
-     , upload_id
-     , relative_path
-     , processing_path
-     , processing_sha256
-     , original_name
-     , content_type
-     , sha256
-     , byte_count
-     , page_count
-     , created_at
-  FROM raw_files
- WHERE user_id = ?
-   AND (? IS NULL OR file_id > ?)
+pub const FILE_BY_ID: &str = file_query!("file_id = ?");
+
+pub const LIST_FILES: &str = file_query!(
+    r#"(? IS NULL OR file_id > ?)
 ORDER BY file_id
- LIMIT ?
-"#;
+ LIMIT ?"#
+);
 
 pub const INSERT_JOB: &str = r#"
 INSERT INTO jobs (job_id
@@ -553,7 +533,10 @@ VALUES (?
      , ?)
 "#;
 
-pub const JOB_BY_ID: &str = r#"
+macro_rules! job_query {
+    ($filter:literal) => {
+        concat!(
+            r#"
 SELECT job_id
      , file_id
      , kind
@@ -563,36 +546,21 @@ SELECT job_id
      , created_at
   FROM jobs
  WHERE user_id = ?
-   AND job_id = ?
-"#;
+   AND "#,
+            $filter
+        )
+    };
+}
 
-pub const JOB_BY_FILE: &str = r#"
-SELECT job_id
-     , file_id
-     , kind
-     , status
-     , attempt_count
-     , error_code
-     , created_at
-  FROM jobs
- WHERE user_id = ?
-   AND file_id = ?
-"#;
+pub const JOB_BY_ID: &str = job_query!("job_id = ?");
 
-pub const LIST_JOBS: &str = r#"
-SELECT job_id
-     , file_id
-     , kind
-     , status
-     , attempt_count
-     , error_code
-     , created_at
-  FROM jobs
- WHERE user_id = ?
-   AND (? IS NULL OR job_id > ?)
+pub const JOB_BY_FILE: &str = job_query!("file_id = ?");
+
+pub const LIST_JOBS: &str = job_query!(
+    r#"(? IS NULL OR job_id > ?)
 ORDER BY job_id
- LIMIT ?
-"#;
+ LIMIT ?"#
+);
 
 pub const RETRY_JOB: &str = r#"
 UPDATE jobs
