@@ -325,6 +325,27 @@ pub fn prepare_messages(
     ]))
 }
 
+fn sanitize_metadata(
+    title: &mut Option<String>,
+    source: &mut Option<String>,
+    warnings: &mut Vec<String>,
+) {
+    if title
+        .as_deref()
+        .is_some_and(|s| !crate::reports::valid_report_title(s))
+    {
+        *title = None;
+        warnings.push("Review the report title in the archived page.".into());
+    }
+    if source
+        .as_deref()
+        .is_some_and(|s| !crate::reports::valid_source_name(s))
+    {
+        *source = None;
+        warnings.push("Review the laboratory name in the archived page.".into());
+    }
+}
+
 pub fn wrap_completion(
     reply: Completion,
     model: &str,
@@ -346,12 +367,15 @@ pub fn wrap_completion(
                             && o.unmapped_choice.is_none()
                             && o.source.page == page
                     })
-                    && p.report_title.as_ref().is_none_or(|s| s.len() <= 256)
-                    && p.source_name.as_ref().is_none_or(|s| s.len() <= 160)
                     && p.warnings.iter().all(|s| s.len() <= 4096)
             });
         if valid {
             let mut rows = rows.expect("validated structured response");
+            sanitize_metadata(
+                &mut rows.report_title,
+                &mut rows.source_name,
+                &mut rows.warnings,
+            );
             for observation in &mut rows.observations {
                 observation.ocr_section_heading =
                     observation.ocr_section_heading.take().filter(|heading| {
@@ -495,3 +519,7 @@ pub fn validation_issues(
     }
     issues
 }
+
+// The candidate stays offline until the paired vision evaluation passes.
+#[cfg(test)]
+mod candidate;

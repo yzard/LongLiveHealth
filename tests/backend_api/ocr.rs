@@ -617,3 +617,27 @@ fn ocr_mapping_hints_stay_separate_from_an_assigned_metric() {
         None
     );
 }
+
+#[test]
+fn invalid_optional_issuer_keeps_valid_rows_and_original_provider_text() {
+    let page =
+        json!({"source_name":"Apple Health","report_title":"A\nB","observations":[],"warnings":[]});
+    let content = page.to_string();
+    let response = ocr::wrap_completion(
+        Completion {
+            status_code: 200,
+            response_body:
+                json!({"choices":[{"finish_reason":"stop","message":{"content":content}}]})
+                    .to_string(),
+        },
+        "fixture",
+        1,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(response.status_code, 200);
+    let envelope: Value = serde_json::from_str(&response.response_body).unwrap();
+    assert!(envelope["source_name"].is_null() && envelope["report_title"].is_null());
+    assert_eq!(envelope["warnings"].as_array().unwrap().len(), 2);
+    assert_eq!(envelope["content"], content);
+}

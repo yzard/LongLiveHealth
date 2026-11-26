@@ -502,7 +502,7 @@ try:
             {'report_id': report, 'run_id': metadata['run_id'], 'page': metadata['page'], 'stage': metadata['stage']},
         )
         original = json.loads(complete['response_body'])
-        assert original['prompt_version'] == 'laboratory-page-v5'
+        assert original['prompt_version'] == 'laboratory-page-v22'
         assert original['engine'] == 'strata'
         assert original['model'] == llm['model']
         assert json.loads(original['raw_response_body'])['choices'][0]['finish_reason'] == 'stop'
@@ -770,7 +770,7 @@ try:
         if options.ocr:
             assert archive.read(pdf_upload['file']['relative_path']) == pdf
             assert b'2.586' in archive.read('extraction_inputs.jsonl')
-            assert b'lab-units-v5' in archive.read('observations.csv')
+            assert b'lab-units-v11' in archive.read('observations.csv')
             assert archive.read(scan_upload['file']['relative_path']) == scanned
     command(compose + ['restart', 'backend_api'])
     assert eventually(lambda: api('reports/get', {'report_id': report}), 60)['observations'][0]['status'] == 'submitted'

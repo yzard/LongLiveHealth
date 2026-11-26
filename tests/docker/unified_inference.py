@@ -10,6 +10,7 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--data-dir', type=Path, required=True)
+parser.add_argument('--expected-model', required=True)
 args = parser.parse_args()
 assert (args.data_dir / '.synthetic-check').read_text().strip() == 'synthetic-only'
 base = 'http://127.0.0.1:8080/api/v1/'
@@ -77,7 +78,7 @@ original = api(
     {'report_id': report_id, 'run_id': output['run_id'], 'page': output['page'], 'stage': 'ocr'},
 )
 envelope = json.loads(original['response_body'])
-assert envelope['engine'] == 'strata' and envelope['model'] == 'qwen3.8-flash-next-iq3_s'
+assert envelope['engine'] == 'strata' and envelope['model'] == args.expected_model
 review = api(
     'reports/submit',
     {

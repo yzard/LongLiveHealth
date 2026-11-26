@@ -207,6 +207,17 @@ pub struct ReportContext {
     pub notes: Option<String>,
 }
 
+pub(crate) fn valid_report_title(title: &str) -> bool {
+    !title.trim().is_empty() && title.len() <= 256 && !title.chars().any(char::is_control)
+}
+
+pub(crate) fn valid_source_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 160
+        && !name.chars().any(char::is_control)
+        && !name.trim().eq_ignore_ascii_case("Apple Health")
+}
+
 #[derive(Serialize, sqlx::FromRow)]
 pub struct ReportSummary {
     pub report_id: String,
@@ -1240,10 +1251,7 @@ impl Database {
             .context
             .as_ref()
             .and_then(|context| context.source_name.as_ref())
-            && (name.trim().is_empty()
-                || name.len() > 160
-                || name.chars().any(char::is_control)
-                || name.trim().eq_ignore_ascii_case("Apple Health"))
+            && !valid_source_name(name)
         {
             return Err(AppError::Invalid(
                 "Use a clinic or laboratory name of 1-160 bytes; Apple Health is reserved",
@@ -1253,9 +1261,7 @@ impl Database {
             .context
             .as_ref()
             .and_then(|c| c.report_title.as_ref())
-            .is_some_and(|title| {
-                title.trim().is_empty() || title.len() > 256 || title.chars().any(char::is_control)
-            })
+            .is_some_and(|title| !valid_report_title(title))
         {
             return Err(AppError::Invalid(
                 "Report title must contain 1-256 bytes without control characters",
