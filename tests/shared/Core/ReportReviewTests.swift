@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import LongLiveHealthCore
 
@@ -103,4 +104,18 @@ import Testing
     newMetric["browse_issues"] = .array([])
     newMetric["payload"]["unmapped_choice"] = .object(["kind": .string("unmapped")])
     #expect(!ReportReview.canBulkSubmit(newMetric))
+}
+
+@Test func pendingRouterResponseRoundTripsThroughTheShippedReviewReader() throws {
+    let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let fixture = tests.appendingPathComponent("backend_api/fixtures/mobile_review.json")
+    let row = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixture))
+    #expect(ReportReview.canBulkSubmit(row))
+    #expect(ReportReview.savedMetricID(row) == nil)
+    #expect(ReportReview.defaultMetricID(row) == "ldl_cholesterol")
+    let change = ReportReview.change(row, to: "submitted")
+    #expect(change["payload"] == row["payload"])
+    #expect(change["observation_id"] == .string("fixture-observation"))
+    #expect(change["expected_revision"] == .number(1))
 }

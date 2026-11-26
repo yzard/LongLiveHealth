@@ -1,0 +1,62 @@
+# Method, route, authentication, request encoding, required response members and types.
+POST session/login password json token:s refresh_token:s expires_at:i refresh_after:i refresh_expires_at:i user/user_id:s user/username:s user/is_admin:b user/must_change_password:b
+POST session/refresh refresh json token:s refresh_token:s expires_at:i refresh_after:i refresh_expires_at:i user/user_id:s
+POST session/revoke refresh json revoked:b
+POST session/logout bearer json revoked:b
+POST user/get bearer json user_id:s username:s is_admin:b must_change_password:b
+POST user/password/change bearer json changed:b sessions_revoked:b
+POST user/delete bearer json status:s sessions_revoked:b
+POST users/list admin json users:a users/0/user_id:s users/0/is_admin:b
+POST users/create admin json user_id:s username:s is_admin:b
+POST users/delete admin json user_id:s
+POST files/upload bearer multipart file/file_id:s job/job_id:s job/file_id:s replayed:b
+GET files/{file_id}/download bearer binary image/png
+POST jobs/list bearer json jobs:a jobs/0/job_id:s jobs/0/file_id:s jobs/0/status:s
+POST jobs/retry bearer json job_id:s file_id:s status:s
+POST reports/list bearer json reports:a reports/0/report_id:s reports/0/created_at:i
+POST reports/get bearer json report/report_id:s report/revision:i report/page_count:i context:o observations:a pages:a extraction_inputs:a extraction_outputs:a validation_issues:a
+POST reports/submit bearer json report/report_id:s report/revision:i observations:a observations/0/observation_id:s observations/0/revision:i observations/0/status:s observations/0/payload/raw_name:s observations/0/payload/source/page:i
+POST reports/delete bearer json status:s
+POST reports/rescan bearer json job/job_id:s job/file_id:s job/status:s
+POST reports/relate bearer json updated:b
+POST reports/input/get bearer json text_layer:null error_code:null
+POST reports/extraction/get bearer json content:s response_body:s status_code:i
+POST metrics/list bearer json metrics:a metrics/0/metric_id:s metrics/0/name:s metrics/0/loinc:a
+POST metrics/loinc/get bearer json official_name:null
+POST metrics/rename bearer json name:s
+POST metrics/history/get bearer json metric/metric_id:s metric/name:s records:a points:a chart_ranges:o result_charts:a
+POST browse/catalog bearer json categories:a categories/0/id:s entries:a entries/0/title:s entries/0/presentation:s
+POST exports/create bearer json export_id:s
+POST exports/list bearer json exports:a exports/0/export_id:s exports/0/status:s exports/0/created_at:i
+GET exports/{export_id}/download bearer binary application/zip
+POST exports/delete bearer json status:s
+POST health/connect bearer json connection_id:s
+POST health/sync bearer json batch_id:s replayed:b total_records:i
+POST health/coverage bearer json coverage:a total_records:i
+POST insights/get bearer json dashboard:a cardiovascular:o training:o
+POST wellness/preferences/get bearer json version:i preferences:o
+POST wellness/preferences/save bearer json version:i preferences:o
+POST wellness/sources bearer json sources:a catalog:a
+POST wellness/chart bearer json chart_ranges:o sources:a unit:s valid_samples:i excluded_samples:i
+POST wellness/measurements bearer json points:a next_offset:null data_revision:i
+POST wellness/history bearer json history:a chart_ranges:o unit:s
+POST wellness/records/list bearer json records:a next_cursor:null
+POST wellness/records/get bearer json details:o related:a samples:a sample_count:i next_sample_offset:null notes:a
+POST wellness/entries/list bearer json entries:a entries/0/at:i entries/0/entry/kind:s entries/0/version:i
+POST wellness/entries/save bearer json record_id:s record:o
+POST wellness/entries/delete bearer json record_id:s record:null
+POST wellness/library bearer json entries:a entries/0/record_id:s
+POST wellness/reminders bearer json occurrences:a
+POST wellness/import/list bearer json imports:a imports/0/record_id:s imports/0/source_id:s next_after_id:null
+POST wellness/import/fit bearer json record_id:s source:s sync:o
+POST wellness/import/gpx bearer json record_id:s source:s sync:o
+POST wellness/import/tcx bearer json record_id:s source:s sync:o
+POST wellness/import/delete bearer json batch_id:s
+POST wellness/food/lookup bearer json candidate/content/name:s candidate/content/nutrients_per_100g:o attribution:s
+POST wellness/food/portion bearer json food:s meal:s nutrients:o incomplete_nutrients:a basis:o source_snapshot:o
+POST wellness/nutrition/day bearer json goal_state:s nutrients:a records:a notes:a
+POST wellness/diet bearer json windows:a notes:a
+POST wellness/meals bearer json plans:a shopping:a notes:a
+POST wellness/meal-glucose bearer json series/sources:a events:a notes:a
+POST wellness/sleep bearer json sources:a algorithm_version:s
+POST wellness/sleep/regularity bearer json sources:a notes:a

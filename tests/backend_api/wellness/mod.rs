@@ -1934,7 +1934,7 @@ async fn coach_snapshots_memory_and_deletion_removes_it_from_future_context() {
     assert!(run["input"]["memory"].as_array().unwrap().is_empty());
 }
 
-fn synthetic_fit() -> Vec<u8> {
+pub(super) fn synthetic_fit() -> Vec<u8> {
     let mut body = Vec::new();
     let definition = |body: &mut Vec<u8>, local: u8, global: u16, fields: &[(u8, u8, u8)]| {
         body.extend([0x40 | local, 0, 0]);

@@ -26,6 +26,7 @@ mod lifecycle;
 mod maintenance;
 mod metric_history;
 mod middleware;
+mod mobile_contract;
 mod models;
 mod ocr;
 mod provider;

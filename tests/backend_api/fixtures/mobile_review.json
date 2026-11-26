@@ -1,0 +1,60 @@
+{
+  "browse_issues": [],
+  "display_name": "LDL Cholesterol",
+  "interpretation": {
+    "reference": {
+      "display": "< 100 mg/dL",
+      "lower": null,
+      "lower_inclusive": null,
+      "original_unit": "mg/dL",
+      "reason": "Bounded value retained; it is not an exact numeric trend point.",
+      "rule": "identity",
+      "source": "https://www.nist.gov/pml/owm/metric-si-prefixes",
+      "status": "comparison",
+      "unit": "mg/dL",
+      "unit_origin": "observation",
+      "upper": "100",
+      "upper_inclusive": false,
+      "value": null
+    },
+    "result": {
+      "display": "120 mg/dL",
+      "lower": null,
+      "lower_inclusive": null,
+      "original_unit": "mg/dL",
+      "reason": "Deterministic conversion; original value retained.",
+      "rule": "identity",
+      "source": "https://www.nist.gov/pml/owm/metric-si-prefixes",
+      "status": "exact",
+      "unit": "mg/dL",
+      "unit_origin": "observation",
+      "upper": null,
+      "upper_inclusive": null,
+      "value": "120"
+    },
+    "version": "lab-units-v11"
+  },
+  "lab_test_code": null,
+  "observation_id": "fixture-observation",
+  "ocr_suggestion_name": "LDL cholesterol",
+  "payload": {
+    "metric_id": null,
+    "notes": null,
+    "ocr_metric_candidate": "ldl_cholesterol",
+    "raw_name": "LDL Cholesterol",
+    "raw_result": "120",
+    "raw_unit": "mg/dL",
+    "reference_range": "<100",
+    "report_flag": "H",
+    "sampled_at": "2026-08-01",
+    "source": {
+      "bounding_box": null,
+      "page": 1,
+      "quote": "LDL Cholesterol 120 mg/dL"
+    }
+  },
+  "report_id": "fixture-report",
+  "resolved_metric_id": "ldl_cholesterol",
+  "revision": 1,
+  "status": "pending"
+}
