@@ -699,6 +699,28 @@ impl StoredObservation {
     }
 }
 
+fn report_name_matches(
+    payload: &ImportedBloodTestItem,
+    id: &str,
+    item: Option<&LlhBloodTestItem>,
+    metadata: &Metadata,
+    source: Option<&str>,
+) -> bool {
+    let aliases = metadata.aliases.get(id).into_iter().chain(
+        metadata
+            .named_reports
+            .get(id)
+            .map(|entry| &entry.printed_name),
+    );
+    if crate::laboratory::name_identifies_target(&payload.raw_name, id, item, aliases) {
+        return true;
+    }
+    // Ignore the selected ID when evaluating source- and section-qualified printed names.
+    let mut evidence = payload.clone();
+    evidence.metric_id = None;
+    crate::laboratory::resolved_report_metric(&evidence, source) == Some(id)
+}
+
 fn resolve_report_mapping<'a>(
     payload: &'a ImportedBloodTestItem,
     status: &str,
@@ -710,7 +732,15 @@ fn resolve_report_mapping<'a>(
         && payload.metric_id.is_none()
         && test_code(payload).is_some_and(|code| metadata.links.contains_key(code))
     {
-        return learned_report_mapping(payload, metadata);
+        let id = learned_report_mapping(payload, metadata)?;
+        let item = custom_metrics.iter().find(|item| item.metric_id == id);
+        return (report_name_matches(payload, id, item, metadata, source)
+            && crate::laboratory::association_units_compatible(
+                id,
+                crate::laboratory::metric_standard_unit(id, item),
+                payload,
+            ))
+        .then_some(id);
     }
     crate::laboratory::resolved_report_metric(payload, source)
         .or_else(|| crate::laboratory::verified_custom_candidate(payload, custom_metrics))
@@ -755,11 +785,7 @@ impl NewMetric {
         LlhBloodTestItem {
             metric_id,
             name: self.name.trim().to_owned(),
-            standard_unit: if unit.is_empty() {
-                "1".into()
-            } else {
-                unit.into()
-            },
+            standard_unit: unit.into(),
         }
     }
 
@@ -773,14 +799,18 @@ impl NewMetric {
                     .get(id)
                     .is_some_and(|alias| crate::laboratory_names::key(alias) == name)
         };
-        crate::laboratory::infer_metric(&definition.name, Some(&definition.standard_unit)).is_some()
+        crate::laboratory::infer_metric(&definition.name, Some(&definition.standard_unit))
+            .and_then(crate::laboratory::metric_definition)
+            .is_some_and(|item| {
+                !definition.standard_unit.is_empty()
+                    && (item.standard_unit == "1") == (definition.standard_unit == "1")
+            })
             || crate::laboratory::metrics().iter().any(|metric| {
                 metric.standard_unit == definition.standard_unit
                     && matches_name(metric.metric_id, metric.name)
             })
             || available.iter().any(|metric| {
-                (metric.standard_unit == definition.standard_unit
-                    || (metric.standard_unit.is_empty() && definition.standard_unit == "1"))
+                metric.standard_unit == definition.standard_unit
                     && matches_name(&metric.metric_id, &metric.name)
             })
     }
@@ -1511,24 +1541,6 @@ impl Database {
                         standard_unit.unwrap_or("Unit Not Specified"),
                     )));
                 }
-                let imported_identity = crate::laboratory::infer_metric(&payload.raw_name, None)
-                    .filter(|id| {
-                        *id != "vitamin_d_unspecified"
-                            && crate::laboratory::metric_definition(id).is_some()
-                    });
-                let target_identity = crate::laboratory::metric_definition(&id)
-                    .map(|item| item.metric_id)
-                    .or_else(|| {
-                        metric.and_then(|item| crate::laboratory::infer_metric(&item.name, None))
-                    });
-                if let (Some(imported), Some(target)) = (imported_identity, target_identity)
-                    && imported != target
-                {
-                    return Err(AppError::BloodTestAssociation(format!(
-                        "Name mismatch: imported item {} identifies {}; selected LLH blood test item identifies {}. Review the analyte before submitting.",
-                        payload.raw_name, imported, target,
-                    )));
-                }
                 if let Some(code) = mapping_code.as_deref()
                     && previous.as_ref().is_none_or(|(status, prior)| {
                         status != "submitted"
@@ -1554,6 +1566,21 @@ impl Database {
                     {
                         updated_metric_ids.insert(id.clone());
                     }
+                }
+                let already_approved = previous.as_ref().is_some_and(|(status, prior)| {
+                    status == "submitted"
+                        && prior.metric_id.as_deref() == Some(&id)
+                        && prior.raw_name == payload.raw_name
+                        && prior.raw_lab_code == payload.raw_lab_code
+                });
+                if !new_definition
+                    && !already_approved
+                    && !report_name_matches(payload, &id, metric, &metadata, source)
+                {
+                    return Err(AppError::BloodTestAssociation(format!(
+                        "Name mismatch: imported item {} does not identify the selected LLH blood test item {}. Review the analyte before submitting.",
+                        payload.raw_name, id,
+                    )));
                 }
                 payload.metric_id = Some(id);
             }

@@ -534,3 +534,20 @@ fn unreported_fhir_units_keep_the_observations_own_printed_interval() {
         "not_assessed"
     );
 }
+
+#[test]
+fn same_day_and_value_keep_each_reports_interval() {
+    let points: Vec<_> = [(3.0,"first"),(3.5,"second")].into_iter().map(|(lower,id)| json!({
+        "source_key":"report:lab","report_id":id,"source_name":"Lab","timestamp":100,"value":4,
+        "unit":"g/dL","reference":{"unit":"g/dL","lower":lower,"upper":4.5,"lower_inclusive":true,"upper_inclusive":true}
+    })).collect();
+    let mut history = json!({"points":points,"chart_ranges":{"reference_days":[{}]}});
+    reference_guides::annotate(&mut history, "albumin", &Profile::default());
+    let days = history["chart_ranges"]["reference_days"]
+        .as_array()
+        .unwrap();
+    assert_eq!(days.len(), 2);
+    assert_eq!(days[0]["start"], days[1]["start"]);
+    assert_eq!(days[0]["reference_assessment"]["lower"], 3.0);
+    assert_eq!(days[1]["reference_assessment"]["lower"], 3.5);
+}

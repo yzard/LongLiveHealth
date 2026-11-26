@@ -164,28 +164,6 @@ pub(crate) fn known_ocr_metric(id: &str, account_metrics: &[LlhBloodTestItem]) -
     DEFINITIONS.contains_key(id) || account_metrics.iter().any(|metric| metric.metric_id == id)
 }
 
-pub(crate) fn incompatible_unitless_candidate(
-    id: &str,
-    raw_unit: Option<&str>,
-    account_metrics: &[LlhBloodTestItem],
-) -> bool {
-    let standard_unit = DEFINITIONS
-        .get(id)
-        .map(|metric| metric.standard_unit)
-        .or_else(|| {
-            account_metrics
-                .iter()
-                .find(|metric| metric.metric_id == id)
-                .map(|metric| metric.standard_unit.as_str())
-        });
-    standard_unit == Some("1")
-        && raw_unit
-            .filter(|unit| !unit.trim().is_empty())
-            .is_some_and(|raw| {
-                canonical_unit(raw).is_none_or(|unit| conversion(id, "1", unit).is_none())
-            })
-}
-
 pub(crate) fn subcount_warnings<'a>(
     rows: impl Iterator<Item = &'a ImportedBloodTestItem>,
 ) -> Vec<Option<String>> {
@@ -346,22 +324,17 @@ pub(crate) fn verified_custom_candidate<'a>(
     if !id.starts_with("custom:") {
         return None;
     }
-    let (name, code) = split_test_code(&payload.raw_name);
+    let (_, code) = split_test_code(&payload.raw_name);
     if code.and_then(loinc_metric).is_some() {
         return None;
     }
-    let unit = payload
-        .raw_unit
-        .as_deref()
-        .map(custom_unit)
-        .filter(|unit| !unit.is_empty())
-        .unwrap_or("1");
-    let key = crate::laboratory_names::key(name);
-    let binary =
-        qualitative_shape(&payload.raw_result).is_some_and(|(kind, _, _)| kind == "binary");
     let mut exact = custom.iter().filter(|metric| {
-        (metric.standard_unit == unit || (binary && (unit == "1" || metric.standard_unit == "1")))
-            && crate::laboratory_names::key(&metric.name) == key
+        name_identifies_target(
+            &payload.raw_name,
+            &metric.metric_id,
+            Some(metric),
+            std::iter::empty::<&str>(),
+        ) && association_units_compatible(&metric.metric_id, Some(&metric.standard_unit), payload)
     });
     let matched = exact.next()?;
     (matched.metric_id == id && exact.next().is_none()).then_some(matched.metric_id.as_str())
@@ -799,6 +772,55 @@ pub(crate) fn metric_standard_unit<'a>(
         .filter(|unit| !unit.is_empty())
 }
 
+/// Require positive analyte evidence before accepting a suggested or explicitly selected ID.
+pub(crate) fn name_identifies_target(
+    printed_name: &str,
+    id: &str,
+    account_item: Option<&LlhBloodTestItem>,
+    approved_names: impl IntoIterator<Item = impl AsRef<str>>,
+) -> bool {
+    let (label, code) = split_test_code(printed_name);
+    let key = crate::laboratory_names::key(label);
+    if key.is_empty() || test_code_conflicts(printed_name) {
+        return false;
+    }
+    let builtin = metric_definition(id);
+    let target = builtin
+        .map(|item| item.metric_id)
+        .or_else(|| account_item.and_then(|item| infer_metric(&item.name, None)));
+    if let Some(named) = infer_metric(label, None)
+        && let Some(target) = target
+        && named != "vitamin_d_unspecified"
+        && named != target
+    {
+        return false;
+    }
+    let same_name = |name: &str| {
+        let target = crate::laboratory_names::key(name);
+        key == target
+            || matches!(
+                (key.as_str(), target.as_str()),
+                ("bilirubindirect", "directbilirubin")
+                    | ("directbilirubin", "bilirubindirect")
+                    | ("mdrdegfr", "egfrhistoricalmdrd")
+                    | ("egfrhistoricalmdrd", "mdrdegfr")
+                    | ("urineph", "phofurine")
+                    | ("phofurine", "urineph")
+            )
+    };
+    infer_metric(printed_name, None).is_some_and(|named| Some(named) == target)
+        || builtin.is_some_and(|item| same_name(item.metric_id))
+        || account_item.is_some_and(|item| same_name(&item.name))
+        || builtin.is_some_and(|item| same_name(item.name))
+        || approved_names
+            .into_iter()
+            .any(|name| same_name(name.as_ref()))
+        || code
+            .and_then(crate::loinc::long_common_name)
+            .is_some_and(same_name)
+            && code.and_then(loinc_metric) == Some(id)
+}
+
 pub(crate) fn association_units_compatible(
     metric_id: &str,
     standard_unit: Option<&str>,
@@ -812,9 +834,7 @@ pub(crate) fn association_units_compatible(
     let standard = standard_unit
         .map(custom_unit)
         .filter(|unit| !unit.is_empty());
-    if standard.is_none()
-        || (standard == Some("1") && qualitative_shape(&payload.raw_result).is_some())
-    {
+    if standard.is_none() {
         return true;
     }
     match reported {
@@ -1363,17 +1383,19 @@ fn derive(
             };
         }
     }
+    // A definition without a standard unit keeps each quantity on its printed scale.
+    let unspecified = standard_unit.is_empty();
     let Some(raw_unit) = raw_unit
         .filter(|unit| !unit.trim().is_empty())
         .or((standard_unit == "1").then_some("1"))
+        .or(unspecified.then_some("Not reported"))
     else {
         return Quantity::unavailable("missing_unit", raw_unit, origin);
     };
     let unit = custom_unit(raw_unit);
+    let standard_unit = if unspecified { unit } else { standard_unit };
     let rule = if custom.is_some() {
-        (!standard_unit.is_empty())
-            .then(|| conversion(id, standard_unit, unit))
-            .flatten()
+        conversion(id, standard_unit, unit)
     } else {
         canonical_unit(raw_unit).and_then(|unit| conversion(id, standard_unit, unit))
     };

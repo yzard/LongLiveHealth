@@ -168,7 +168,7 @@ async fn new_submitted_metric_and_loinc_are_used_for_rescans_and_first_imports()
     assert!(longlivehealth::worker::extract_next(&state).await.unwrap());
     let entry = received.lock().unwrap()[2].clone();
     assert_eq!(entry[0], id);
-    assert_eq!(entry[2], "1");
+    assert_eq!(entry[2], "");
     assert_eq!(entry[4], json!(["50560-2"]));
     let second = state
         .database
@@ -248,9 +248,9 @@ async fn retry_preserves_reviewed_rows_but_rescan_replaces_them_with_fresh_ocr()
             let replay = calls.fetch_add(1, Ordering::SeqCst) > 0;
             async move {
                 let observations: Vec<_> = [
-                    "Review fixture A",
-                    "Review fixture B",
-                    "Review fixture C",
+                    "Fixture A",
+                    "Fixture B",
+                    "LDL Cholesterol",
                     "Review fixture D",
                 ]
                 .into_iter()

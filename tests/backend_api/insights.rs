@@ -192,7 +192,7 @@ async fn integrated_snapshot_uses_confirmed_labs_paired_pressure_and_report_rang
         ),
         (
             "egfr_creatinine_unspecified",
-            "eGFR",
+            "Creatinine-based estimated glomerular filtration rate (eGFR)",
             "90",
             "mL/min/1.73m2",
             ">60",

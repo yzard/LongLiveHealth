@@ -118,7 +118,6 @@ pub async fn seed_legacy_submitted_observation(
     source: Option<&str>,
     payload: &longlivehealth::reports::ImportedBloodTestItem,
 ) {
-    assert!(payload.metric_id.is_none());
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new()
             .filename(directory.path().join("database.sqlite")),

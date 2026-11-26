@@ -4,7 +4,6 @@ use crate::{
     error::AppError,
     reports::{ImportedBloodTestItem, REPORTED_METRIC_PREFIX, Source, TrendRequest, parse_time},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -411,18 +410,7 @@ fn append_health(
         );
         return;
     }
-    let Some(encoded) = record["payload"]["fhir"]["data_base64"]
-        .as_str()
-        .filter(|data| data.len() <= 8 * 1024 * 1024)
-    else {
-        unassigned.push(json!({"point_id":id,"reason":"unreadable_clinical_record"}));
-        return;
-    };
-    let Some(resource) = STANDARD
-        .decode(encoded)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
+    let Some(resource) = crate::clinical_labs::decode_resource(record) else {
         unassigned.push(json!({"point_id":id,"reason":"unreadable_clinical_record"}));
         return;
     };
@@ -433,16 +421,12 @@ fn append_health(
     let date = resource["effectiveDateTime"]
         .as_str()
         .or_else(|| resource["effectivePeriod"]["start"].as_str());
-    let mut candidates = vec![(&resource, id.clone())];
-    if let Some(components) = resource["component"].as_array() {
-        candidates.extend(
-            components
-                .iter()
-                .enumerate()
-                .map(|(index, item)| (item, format!("{id}:component:{index}"))),
-        );
-    }
-    for (candidate, point_id) in candidates {
+    for (candidate, suffix) in crate::clinical_labs::candidates(&resource) {
+        let point_id = if suffix == "root" {
+            id.clone()
+        } else {
+            format!("{id}:{suffix}")
+        };
         let codes = candidate["code"]["coding"].as_array();
         let matches: Vec<&str> = codes
             .into_iter()
@@ -472,7 +456,9 @@ fn append_health(
         if !matches.contains(&metric) {
             continue;
         }
-        if matches.iter().any(|found| *found != metric) {
+        if matches.iter().any(|found| *found != metric)
+            || crate::clinical_labs::conflicting_title(candidate, metric)
+        {
             excluded.push(json!({"point_id":point_id,"reason":"ambiguous_metric_code"}));
             continue;
         }

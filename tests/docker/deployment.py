@@ -508,7 +508,7 @@ try:
         assert json.loads(original['raw_response_body'])['choices'][0]['finish_reason'] == 'stop'
 
     observation = {
-        'raw_name': 'Synthetic LDL',
+        'raw_name': 'LDL Cholesterol',
         'raw_result': '120',
         'raw_unit': 'mg/dL',
         'reference_range': '<100',

@@ -27,3 +27,7 @@ A source interval belongs to the imported result and its source. Group equal bou
 ## Storage boundary
 
 `observations` stores submitted report results and their LLH item IDs. `draft.observations` stores pending report results. `health_records` preserves platform clinical imports. These transport-specific stores must resolve to the same LLH item contract for Browse. The current schema in `src/backend_api/database/schema.sql` is authoritative.
+
+A blank standard unit preserves the printed quantity on its own scale. A numeric result with no printed unit uses the “Not reported” chart series. The explicit unit `1` requires compatible evidence even for a qualitative result. The service keeps older approved entries and their original units.
+
+A conflicting Apple clinical title leaves the coded result pending and keeps its FHIR evidence. Each observation contributes its own interval to `chart_ranges.reference_days`, including repeated values at the same time.

@@ -2409,7 +2409,7 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
         .await
         .unwrap();
     let pending = rows.iter().find(|row| row.status == "pending").unwrap();
-    assert_eq!(pending.resolved_metric_id.as_deref(), Some(id.as_str()));
+    assert!(pending.resolved_metric_id.is_none());
     assert_eq!(pending.display_name, "Alternate printed name");
 
     let update = |status: ReportResultStatus, revision, payload| ReportSubmission {
@@ -2463,6 +2463,8 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
             .len(),
         1
     );
+    payload.raw_name = "Direct bilirubin (1968-7)".into();
+    payload.metric_id = Some(id.clone());
     state
         .database
         .submit_report_changes(
@@ -2482,6 +2484,7 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
             .all(|row| row.payload.metric_id.as_deref() == Some(id.as_str()))
     );
 
+    payload.metric_id = None;
     let bob_report = archive(&state, "bob").await;
     state
         .database
@@ -2592,7 +2595,7 @@ async fn rename_updates_saved_pending_title_and_preserves_unsaved_pdf_title() {
 
 #[tokio::test]
 async fn lab_charts_keep_closed_ranges_and_binary_states_distinct() {
-    let (_directory, state) = fixture().await;
+    let (directory, state) = fixture().await;
     let user = add_user(&state, "chart-shapes").await;
     for (index, (metric, name, result, unit)) in [
         (
@@ -2627,6 +2630,18 @@ async fn lab_charts_keep_closed_ranges_and_binary_states_distinct() {
         payload.raw_result = result.into();
         payload.raw_unit = unit.map(str::to_owned);
         payload.sampled_at = Some(format!("2026-08-05T10:{index:02}:00Z"));
+        if matches!(metric, "urine_bacteria" | "urine_ketones") && unit.is_some() {
+            // Archived submissions with physical units keep their original qualitative charts.
+            seed_legacy_submitted_observation(
+                &directory,
+                &user.user_id,
+                &report_id,
+                Some("Same Lab"),
+                &payload,
+            )
+            .await;
+            continue;
+        }
         state
             .database
             .submit_report_changes(

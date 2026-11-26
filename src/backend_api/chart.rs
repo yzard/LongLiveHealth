@@ -126,6 +126,25 @@ impl Range {
     }
 }
 
+pub(crate) fn laboratory_day(source: &str, unit: &str, at: f64, value: f64) -> Option<Value> {
+    let (start, end) = interval(at, "W", chrono_tz::UTC, false)?;
+    Some(
+        Range {
+            end,
+            first: at,
+            last: at,
+            min: value,
+            max: value,
+            latest: value,
+            latest_bounds: None,
+            interval_count: 0,
+            count: 1,
+            mean: value,
+        }
+        .json(source, unit, start),
+    )
+}
+
 pub fn ranges(
     samples: impl IntoIterator<Item = (String, String, f64, f64), IntoIter: Clone>,
     timezone: Tz,

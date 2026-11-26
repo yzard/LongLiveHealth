@@ -540,6 +540,7 @@ fn ocr_mapping_hints_stay_separate_from_an_assigned_metric() {
     let mut row = serde_json::to_value(crate::observation_payload()).unwrap();
     row["metric_id"] = Value::Null;
     row["raw_name"] = json!("Synthetic activity");
+    row["raw_unit"] = json!("U/L");
     row["ocr_new_metric"] = json!({"name":"Novel activity","standard_unit":"U/L"});
     let wrap = |row: Value| {
         let output = ocr::wrap_completion(Completion {

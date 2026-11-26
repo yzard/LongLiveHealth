@@ -12,20 +12,51 @@ pub(crate) struct Group {
     pub points: Vec<Value>,
 }
 
+pub(crate) fn decode_resource(record: &Value) -> Option<Value> {
+    let encoded = record["payload"]["fhir"]["data_base64"]
+        .as_str()
+        .filter(|s| s.len() <= 8 * 1024 * 1024)?;
+    serde_json::from_slice(&STANDARD.decode(encoded).ok()?).ok()
+}
+
+pub(crate) fn candidates(resource: &Value) -> impl Iterator<Item = (&Value, String)> {
+    std::iter::once((resource, "root".to_owned())).chain(
+        resource["component"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(index, component)| (component, format!("component:{index}"))),
+    )
+}
+
+pub(crate) fn conflicting_title(candidate: &Value, metric: &str) -> bool {
+    let name = candidate["code"]["text"].as_str().or_else(|| {
+        candidate["code"]["coding"]
+            .as_array()?
+            .iter()
+            .find_map(|coding| coding["display"].as_str())
+    });
+    let Some(name) = name.filter(|name| !name.trim().is_empty()) else {
+        return false;
+    };
+    let Some(code) =
+        loinc_codes(candidate).find(|code| crate::laboratory::loinc_metric(code) == Some(metric))
+    else {
+        return false;
+    };
+    !crate::laboratory::name_identifies_target(
+        &format!("{name} ({code})"),
+        metric,
+        None,
+        std::iter::empty::<&str>(),
+    )
+}
+
 pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
     let mut groups = BTreeMap::<String, Group>::new();
     for record in records {
-        let Some(encoded) = record["payload"]["fhir"]["data_base64"]
-            .as_str()
-            .filter(|s| s.len() <= 8 * 1024 * 1024)
-        else {
-            continue;
-        };
-        let Some(resource) = STANDARD
-            .decode(encoded)
-            .ok()
-            .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-        else {
+        let Some(resource) = decode_resource(record) else {
             continue;
         };
         if resource["resourceType"] != "Observation" {
@@ -37,15 +68,7 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
         ) {
             continue;
         }
-        let candidates = std::iter::once((&resource, "root".to_owned())).chain(
-            resource["component"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .map(|(i, c)| (c, format!("component:{i}"))),
-        );
-        for (candidate, suffix) in candidates {
+        for (candidate, suffix) in candidates(&resource) {
             // Workflow fields remain in the original FHIR archive, not in the metric index.
             if !has_value(candidate) || administrative(candidate) {
                 continue;
@@ -93,11 +116,13 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
             if valid_system && !unit.is_empty() {
                 entry["unit"] = json!(crate::laboratory::canonical_unit(unit).unwrap_or(unit));
             }
-            if needs_review {
+            if needs_review || conflicting_title(candidate, &metric) {
                 entry["status"] = json!("pending");
-                entry["review_reason"] = json!(
+                entry["review_reason"] = json!(if needs_review {
                     "The clinical record title says total vitamin D, but LOINC 1989-3 identifies 25-hydroxyvitamin D3 alone."
-                );
+                } else {
+                    "The clinical title does not identify the analyte in the LOINC code."
+                });
                 group.records.push(entry);
                 continue;
             }
@@ -489,4 +514,26 @@ fn display_value(candidate: &Value) -> String {
         .and_then(|o| o.iter().find(|(key, _)| key.starts_with("value")))
         .map(|(_, v)| v.to_string())
         .unwrap_or_else(|| "No result value supplied".into())
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn a_code_does_not_override_an_unrelated_clinical_title() {
+        let mut observation = json!({"resourceType":"Observation","status":"final",
+            "code":{"text":"Unrelated synthetic assay","coding":[{"system":"http://loinc.org","code":"6690-2"}]},
+            "valueQuantity":{"value":5,"code":"10^9/L"},"effectiveDateTime":"2020-01-01"});
+        let group_for = |observation: &Value| {
+            let record = json!({"source_id":"lab","record_id":"row","payload":{"fhir":{"data_base64":STANDARD.encode(observation.to_string())}}});
+            groups(&[record]).remove("wbc").unwrap()
+        };
+        let group = group_for(&observation);
+        assert_eq!(group.records[0]["status"], "pending");
+        assert_eq!(group.records[0]["original"], observation);
+        assert!(group.points.is_empty());
+        observation["code"]["text"] = json!("White blood cell count");
+        assert_eq!(group_for(&observation).points.len(), 1);
+    }
 }

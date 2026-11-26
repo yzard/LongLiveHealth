@@ -332,10 +332,40 @@ pub(crate) fn clinical_assessment(point: &Value, value: f64, unit: &str) -> Opti
 }
 
 pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
-    let points: Vec<Value> = result["points"].as_array().into_iter().flatten().map(|p| json!({
-        "source_key":p["source_key"], "source_name":p["source_name"], "report_id":p["report_id"], "timestamp":p["timestamp"], "value":p["value"],
-        "reference":p["reference"], "original":{"valueQuantity":if p["original"]["valueQuantity"].is_null() { &p["original"]["clinical_observation"]["valueQuantity"] } else { &p["original"]["valueQuantity"] },"clinical_observation":{"referenceRange":p["original"]["clinical_observation"]["referenceRange"]}}
-    })).collect();
+    let mut points = Vec::new();
+    let mut days = Vec::new();
+    for point in result["points"].as_array().into_iter().flatten() {
+        // Clinical history coalesces display duplicates, but each original owns its interval.
+        let originals = point["original_records"]
+            .as_array()
+            .filter(|rows| !rows.is_empty());
+        let observations: Vec<_> = match originals {
+            Some(rows) => rows.iter().map(|row| &row["observation"]).collect(),
+            None if !point["original"]["clinical_observation"].is_null() => {
+                vec![&point["original"]["clinical_observation"]]
+            }
+            None => vec![&point["original"]],
+        };
+        for observation in observations {
+            let index = points.len();
+            points.push(json!({"source_key":point["source_key"], "source_name":point["source_name"],
+                "report_id":point["report_id"], "timestamp":point["timestamp"], "value":point["value"],
+                "reference":point["reference"], "original":{"valueQuantity":observation["valueQuantity"],
+                "clinical_observation":{"referenceRange":observation["referenceRange"]}}}));
+            if let (Some(source), Some(unit), Some(at), Some(value)) = (
+                point["source_key"].as_str(),
+                point["unit"].as_str(),
+                numeric(&point["timestamp"]),
+                numeric(&point["value"]),
+            ) && (!point["report_id"].is_null()
+                || !point["original"]["raw_name"].is_null()
+                || !observation["valueQuantity"].is_null())
+                && let Some(row) = crate::chart::laboratory_day(source, unit, at, value)
+            {
+                days.push((index, row));
+            }
+        }
+    }
     let mut point_index: BTreeMap<(String, u64), Vec<&Value>> = BTreeMap::new();
     for point in &points {
         if let (Some(source), Some(at)) =
@@ -349,8 +379,19 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
     }
     result["reference_guidance"] = guide(metric);
     if let Some(periods) = result["chart_ranges"].as_object_mut() {
+        let use_observations = !days.is_empty()
+            && periods
+                .get("reference_days")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| !rows.is_empty());
+        if use_observations {
+            periods.insert(
+                "reference_days".into(),
+                Value::Array(days.iter_mut().map(|(_, row)| row.take()).collect()),
+            );
+        }
         for (period, rows) in periods.iter_mut() {
-            for row in rows.as_array_mut().into_iter().flatten() {
+            for (index, row) in rows.as_array_mut().into_iter().flatten().enumerate() {
                 let unit = row["unit"].as_str().unwrap_or("").to_owned();
                 let field = if period == "reference_days" && metric == "vo2_max" {
                     "mean"
@@ -364,15 +405,20 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
                     continue;
                 };
                 let at = timestamp.floor() as i64;
-                let matching: Vec<_> = point_index
-                    .get(&(
-                        row["source"].as_str().unwrap_or("").to_owned(),
-                        timestamp.to_bits(),
-                    ))
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| numeric(&p["value"]) == Some(value))
-                    .collect();
+                let matching: Vec<_> = if use_observations && period == "reference_days" {
+                    vec![&points[days[index].0]]
+                } else {
+                    point_index
+                        .get(&(
+                            row["source"].as_str().unwrap_or("").to_owned(),
+                            timestamp.to_bits(),
+                        ))
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| numeric(&p["value"]) == Some(value))
+                        .copied()
+                        .collect()
+                };
                 let printed = if matching.len() == 1 {
                     report_assessment(matching[0], value, &unit)
                         .or_else(|| clinical_assessment(matching[0], value, &unit))
