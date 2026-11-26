@@ -120,14 +120,7 @@ pub async fn request(state: &AppState, user: &str, request: Request) -> Result<S
         .ok_or(AppError::Invalid("Date overflow"))?;
     let entries = state
         .database
-        .list_wellness_entries(
-            user,
-            super::entries::ListRequest {
-                start_at: start,
-                end_at: end,
-                kind: None,
-            },
-        )
+        .wellness_entries(user, start, end, None)
         .await?;
     let memories = state
         .database
@@ -147,7 +140,7 @@ pub async fn request(state: &AppState, user: &str, request: Request) -> Result<S
             .remove("chart_ranges");
         evidence.push(json!({"id":format!("daily:{}:{}",request.date,metric["record_type"].as_str().unwrap_or("unknown")),"kind":"source_separated_daily_summary","value":metric}));
     }
-    for entry in entries["entries"].as_array().ok_or(AppError::Internal)? {
+    for entry in entries {
         if !["memory", "food", "recipe", "exercise", "workout_template"]
             .contains(&entry["entry"]["kind"].as_str().unwrap_or(""))
         {

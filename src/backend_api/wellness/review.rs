@@ -23,23 +23,15 @@ impl Database {
             .parse()
             .map_err(|_| AppError::Invalid("Unknown timezone"))?;
         let revision = self.data_revision(user).await?;
-        let input = self
-            .list_wellness_entries(
-                user,
-                super::entries::ListRequest {
-                    start_at: request.start_at,
-                    end_at: request.end_at,
-                    kind: None,
-                },
-            )
+        let entries = self
+            .wellness_entries(user, request.start_at, request.end_at, None)
             .await?;
-        let entries = input["entries"].as_array().ok_or(AppError::Internal)?;
         let training =
-            super::training::summarize(entries, request.start_at, request.end_at, timezone)?;
+            super::training::summarize(&entries, request.start_at, request.end_at, timezone)?;
         let mut groups: BTreeMap<(String, String), Vec<&Value>> = BTreeMap::new();
         let mut best: BTreeMap<(String, u64), Value> = BTreeMap::new();
         let mut measurements = Vec::new();
-        for entry in entries {
+        for entry in &entries {
             let date = DateTime::from_timestamp(entry["at"].as_i64().ok_or(AppError::Internal)?, 0)
                 .ok_or(AppError::Invalid("Entry timestamp cannot be displayed"))?
                 .with_timezone(&timezone)

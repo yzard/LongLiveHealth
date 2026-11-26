@@ -80,16 +80,9 @@ impl Database {
         }
         if request.record_type == "body_mass" {
             let entries = self
-                .list_wellness_entries(
-                    user,
-                    super::entries::ListRequest {
-                        start_at: request.start_at,
-                        end_at: request.end_at,
-                        kind: Some("body".into()),
-                    },
-                )
+                .wellness_entries(user, request.start_at, request.end_at, Some("body"))
                 .await?;
-            for entry in entries["entries"].as_array().into_iter().flatten() {
+            for entry in entries {
                 let value = entry["entry"]["content"]["weight_kg"].clone();
                 if !value.is_null() {
                     groups.entry("manual:longlivehealth".into()).or_default().push(json!({

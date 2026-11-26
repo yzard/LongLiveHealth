@@ -147,18 +147,16 @@ impl Database {
             .checked_sub_days(Days::new(27))
             .ok_or(AppError::Invalid("Invalid date"))?;
         let revision = self.data_revision(user).await?;
-        let data = self
-            .list_wellness_entries(
+        let entries = self
+            .wellness_entries(
                 user,
-                super::entries::ListRequest {
-                    start_at: midnight(start)?,
-                    end_at: midnight(date.succ_opt().ok_or(AppError::Invalid("Invalid date"))?)?,
-                    kind: Some("diet_quality".into()),
-                },
+                midnight(start)?,
+                midnight(date.succ_opt().ok_or(AppError::Invalid("Invalid date"))?)?,
+                Some("diet_quality"),
             )
             .await?;
         let mut days: BTreeMap<String, Vec<&Value>> = BTreeMap::new();
-        for entry in data["entries"].as_array().ok_or(AppError::Internal)? {
+        for entry in &entries {
             if entry["timezone"] != request.timezone {
                 continue;
             }

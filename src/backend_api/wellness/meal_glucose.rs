@@ -33,21 +33,11 @@ impl Database {
             )
             .await?;
         let entries = self
-            .list_wellness_entries(
-                user,
-                super::entries::ListRequest {
-                    start_at: request.start_at,
-                    end_at: request.end_at,
-                    kind: None,
-                },
-            )
+            .wellness_entries(user, request.start_at, request.end_at, None)
             .await?;
-        let events: Vec<_> = entries["entries"]
-            .as_array()
-            .ok_or(AppError::Internal)?
-            .iter()
+        let events: Vec<_> = entries
+            .into_iter()
             .filter(|v| matches!(v["entry"]["kind"].as_str(), Some("nutrition" | "training")))
-            .cloned()
             .collect();
         if revision != self.data_revision(user).await? {
             return Err(AppError::Conflict(

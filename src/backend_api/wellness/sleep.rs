@@ -174,28 +174,21 @@ impl Database {
             return Err(AppError::TooLarge);
         }
         let annotations = self
-            .list_wellness_entries(
+            .wellness_entries(
                 user,
-                super::entries::ListRequest {
-                    start_at: request
-                        .start_at
-                        .checked_sub(7 * 86400)
-                        .ok_or(AppError::Invalid("Invalid sleep query"))?,
-                    end_at: request.end_at,
-                    kind: Some("sleep_correction".into()),
-                },
+                request
+                    .start_at
+                    .checked_sub(7 * 86400)
+                    .ok_or(AppError::Invalid("Invalid sleep query"))?,
+                request.end_at,
+                Some("sleep_correction"),
             )
             .await?;
         let mut result = self
             .cpu
             .run(move || {
                 let mut result = summarize(rows, request.start_at, request.end_at, timezone)?;
-                apply_corrections(
-                    &mut result,
-                    annotations["entries"]
-                        .as_array()
-                        .ok_or(AppError::Internal)?,
-                )?;
+                apply_corrections(&mut result, &annotations)?;
                 Ok(result)
             })
             .await?;

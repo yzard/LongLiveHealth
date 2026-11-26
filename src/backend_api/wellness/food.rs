@@ -278,15 +278,8 @@ impl Database {
         let start = boundary(date)?;
         let end = boundary(date.succ_opt().ok_or(AppError::Invalid("Date overflow"))?)?;
         let revision = self.data_revision(user).await?;
-        let input = self
-            .list_wellness_entries(
-                user,
-                super::entries::ListRequest {
-                    start_at: start,
-                    end_at: end,
-                    kind: Some("nutrition".into()),
-                },
-            )
+        let records = self
+            .wellness_entries(user, start, end, Some("nutrition"))
             .await?;
         let goals = self
             .wellness_library(
@@ -305,8 +298,7 @@ impl Database {
         let goal = applicable.first().copied();
         let conflict =
             goal.is_some_and(|first| applicable.iter().skip(1).any(|g| g["at"] == first["at"]));
-        let records = input["entries"].as_array().ok_or(AppError::Internal)?;
-        let summary = daily_nutrients(records, if conflict { None } else { goal });
+        let summary = daily_nutrients(&records, if conflict { None } else { goal });
         if self.data_revision(user).await? != revision {
             return Err(AppError::Conflict("Archive changed; refresh nutrition"));
         }

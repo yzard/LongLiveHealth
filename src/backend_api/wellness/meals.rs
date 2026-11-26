@@ -51,18 +51,10 @@ pub struct Request {
 impl Database {
     pub async fn meal_plans(&self, user: &str, request: Request) -> Result<Value, AppError> {
         let revision = self.data_revision(user).await?;
-        let data = self
-            .list_wellness_entries(
-                user,
-                super::entries::ListRequest {
-                    start_at: request.start_at,
-                    end_at: request.end_at,
-                    kind: Some("meal_plan".into()),
-                },
-            )
+        let entries = self
+            .wellness_entries(user, request.start_at, request.end_at, Some("meal_plan"))
             .await?;
-        let entries = data["entries"].as_array().ok_or(AppError::Internal)?;
-        let groceries = shopping(entries)?;
+        let groceries = shopping(&entries)?;
         if revision != self.data_revision(user).await? {
             return Err(AppError::Conflict("Archive changed; refresh meal plans"));
         }

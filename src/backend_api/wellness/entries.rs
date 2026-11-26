@@ -490,9 +490,27 @@ impl Database {
         user: &str,
         request: ListRequest,
     ) -> Result<Value, AppError> {
-        if request.end_at <= request.start_at
-            || i128::from(request.end_at) - i128::from(request.start_at) > 366 * 86400
-            || request.kind.as_ref().is_some_and(|k| !valid_kind(k))
+        let entries = self
+            .wellness_entries(
+                user,
+                request.start_at,
+                request.end_at,
+                request.kind.as_deref(),
+            )
+            .await?;
+        Ok(json!({"entries":entries,"missing_is_zero":false}))
+    }
+
+    pub(super) async fn wellness_entries(
+        &self,
+        user: &str,
+        start_at: i64,
+        end_at: i64,
+        kind: Option<&str>,
+    ) -> Result<Vec<Value>, AppError> {
+        if end_at <= start_at
+            || i128::from(end_at) - i128::from(start_at) > 366 * 86400
+            || kind.is_some_and(|kind| !valid_kind(kind))
         {
             return Err(AppError::Invalid(
                 "Select a valid entry type and a range of at most 366 days",
@@ -502,10 +520,10 @@ impl Database {
         let mut bytes = 0_usize;
         let mut stream = sqlx::query_as::<_, StoredHealthRecord>(queries::WELLNESS_ENTRIES)
             .bind(user)
-            .bind(request.start_at)
-            .bind(request.end_at)
-            .bind(&request.kind)
-            .bind(&request.kind)
+            .bind(start_at)
+            .bind(end_at)
+            .bind(kind)
+            .bind(kind)
             .fetch(&self.pool);
         while let Some(row) = stream.try_next().await? {
             // Retired manual entry kinds remain in the archive, not active editors.
@@ -521,11 +539,7 @@ impl Database {
             rows.push(row);
         }
         drop(stream);
-        let mut entries = Vec::with_capacity(rows.len());
-        for row in rows {
-            entries.push(entry_view(row)?);
-        }
-        Ok(json!({"entries":entries,"missing_is_zero":false}))
+        rows.into_iter().map(entry_view).collect()
     }
     pub async fn delete_wellness_entry(
         &self,
