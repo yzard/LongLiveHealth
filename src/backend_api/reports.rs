@@ -914,14 +914,7 @@ impl Database {
                 "Report extraction is already in progress",
             ));
         }
-        let updated = sqlx::query(queries::UPDATE_REPORT)
-            .bind(Option::<String>::None)
-            .bind(user_id)
-            .bind(report_id)
-            .bind(revision)
-            .execute(&mut *transaction)
-            .await?;
-        if updated.rows_affected() != 1 {
+        if !update_report(&mut transaction, user_id, report_id, revision, None).await? {
             return Err(AppError::Conflict(
                 "Report changed; reload before rescanning",
             ));
@@ -1307,14 +1300,15 @@ impl Database {
                 "Wait for the rescan to finish before editing results",
             ));
         }
-        let updated = sqlx::query(queries::UPDATE_REPORT)
-            .bind(context)
-            .bind(user_id)
-            .bind(&request.report_id)
-            .bind(request.expected_revision)
-            .execute(&mut *transaction)
-            .await?;
-        if updated.rows_affected() != 1 {
+        if !update_report(
+            &mut transaction,
+            user_id,
+            &request.report_id,
+            request.expected_revision,
+            context.as_deref(),
+        )
+        .await?
+        {
             return Err(AppError::Conflict(
                 "Report changed; reload before reviewing",
             ));
@@ -1362,12 +1356,7 @@ impl Database {
                     .bind(&new)
                     .execute(&mut *transaction)
                     .await?;
-                sqlx::query(queries::INSERT_CLEANUP)
-                    .bind(uuid::Uuid::new_v4().to_string())
-                    .bind(old)
-                    .bind(now()?)
-                    .execute(&mut *transaction)
-                    .await?;
+                crate::maintenance::queue_file_cleanup(&mut transaction, old).await?;
             }
         }
         let mut custom_metrics: Vec<LlhBloodTestItem> = sqlx::query_as(queries::CUSTOM_LAB_METRICS)
@@ -1731,14 +1720,7 @@ impl Database {
             self.report_summary(user_id, preferred).await?;
         }
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let updated = sqlx::query(queries::UPDATE_REPORT)
-            .bind(Option::<String>::None)
-            .bind(user_id)
-            .bind(report_id)
-            .bind(revision)
-            .execute(&mut *transaction)
-            .await?;
-        if updated.rows_affected() != 1 {
+        if !update_report(&mut transaction, user_id, report_id, revision, None).await? {
             return Err(AppError::Conflict("Report changed"));
         }
         if let Some(preferred) = preferred {
@@ -1775,6 +1757,23 @@ impl Database {
         transaction.commit().await?;
         Ok(())
     }
+}
+
+pub(crate) async fn update_report(
+    transaction: &mut sqlx::SqliteTransaction<'_>,
+    user_id: &str,
+    report_id: &str,
+    expected_revision: i64,
+    context: Option<&str>,
+) -> Result<bool, AppError> {
+    let updated = sqlx::query(queries::UPDATE_REPORT)
+        .bind(context)
+        .bind(user_id)
+        .bind(report_id)
+        .bind(expected_revision)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(updated.rows_affected() == 1)
 }
 
 async fn invalidate_report_projections(

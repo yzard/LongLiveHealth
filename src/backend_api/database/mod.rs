@@ -32,6 +32,31 @@ pub struct Credentials {
     pub must_change_password: bool,
 }
 
+pub(crate) async fn advance_revision_and_invalidate_exports(
+    connection: &mut sqlx::SqliteConnection,
+    user: &str,
+) -> Result<(), AppError> {
+    sqlx::query(queries::TOUCH_USER_DATA)
+        .bind(user)
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query(queries::INVALIDATE_EXPORTS)
+        .bind(user)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn read_data_revision<'a>(
+    executor: impl sqlx::SqliteExecutor<'a>,
+    user_id: &str,
+) -> Result<Option<i64>, AppError> {
+    Ok(sqlx::query_scalar(queries::USER_DATA_REVISION)
+        .bind(user_id)
+        .fetch_optional(executor)
+        .await?)
+}
+
 async fn stored_version(path: &Path) -> Result<i64, AppError> {
     use sqlx::Connection;
     if !tokio::fs::try_exists(path).await? {
@@ -444,14 +469,7 @@ impl Database {
             .bind(file.created_at)
             .execute(&mut *transaction)
             .await?;
-        sqlx::query(queries::TOUCH_USER_DATA)
-            .bind(user_id)
-            .execute(&mut *transaction)
-            .await?;
-        sqlx::query(queries::INVALIDATE_EXPORTS)
-            .bind(user_id)
-            .execute(&mut *transaction)
-            .await?;
+        advance_revision_and_invalidate_exports(&mut transaction, user_id).await?;
         transaction.commit().await?;
         Ok(Job {
             job_id,

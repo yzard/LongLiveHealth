@@ -75,11 +75,7 @@ impl Database {
         let lower = date
             .checked_sub_days(Days::new(42))
             .ok_or(AppError::Invalid("Invalid date range"))?;
-        let revision: i64 = sqlx::query_scalar(queries::USER_DATA_REVISION)
-            .bind(user)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(AppError::NotFound)?;
+        let revision = self.data_revision(user).await?;
         let mut metrics = Vec::new();
         for kind in KINDS {
             let aggregate = if *kind == "sleep" {
@@ -132,11 +128,7 @@ impl Database {
             metrics.push(metric);
         }
         let coverage = self.health_coverage(user).await?;
-        let current: i64 = sqlx::query_scalar(queries::USER_DATA_REVISION)
-            .bind(user)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(AppError::NotFound)?;
+        let current = self.data_revision(user).await?;
         if current != revision {
             return Err(AppError::Conflict("Archive changed; refresh the day view"));
         }

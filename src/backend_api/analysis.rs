@@ -1,7 +1,7 @@
 use crate::{
     app::AppState,
     authentication::{digest, now},
-    database::{Database, queries},
+    database::{Database, queries, read_data_revision},
     error::AppError,
     health::AggregateRequest,
     laboratory::normalized,
@@ -291,10 +291,7 @@ async fn enqueue_snapshot(
             return Ok(None);
         }
     }
-    let current: Option<i64> = sqlx::query_scalar(queries::USER_DATA_REVISION)
-        .bind(user_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
+    let current: Option<i64> = read_data_revision(&mut *transaction, user_id).await?;
     if current != Some(revision) {
         return Err(AppError::Conflict(
             "Data changed while preparing analysis; retry",
@@ -458,10 +455,7 @@ pub async fn analyze_next(state: &AppState) -> Result<bool, AppError> {
         generate(state, &input).await
     };
     let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let revision: Option<i64> = sqlx::query_scalar(queries::USER_DATA_REVISION)
-        .bind(&user_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
+    let revision: Option<i64> = read_data_revision(&mut *transaction, &user_id).await?;
     let (status, output, error) = if revision != input["data_revision"].as_i64() {
         ("stale", None, Some("data_changed"))
     } else {

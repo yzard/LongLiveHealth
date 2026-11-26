@@ -327,12 +327,7 @@ impl Database {
                     .fetch_all(&mut *transaction)
                     .await?;
                 for path in paths {
-                    sqlx::query(queries::INSERT_CLEANUP)
-                        .bind(uuid::Uuid::new_v4().to_string())
-                        .bind(path)
-                        .bind(now()?)
-                        .execute(&mut *transaction)
-                        .await?;
+                    crate::maintenance::queue_file_cleanup(&mut transaction, path).await?;
                 }
             }
             if record.deleted && record.source_id == "*" {

@@ -2,7 +2,7 @@ use crate::ocr::ExtractedPage;
 use crate::{
     app::AppState,
     authentication::{digest, now},
-    database::queries,
+    database::{advance_revision_and_invalidate_exports, queries},
     error::AppError,
     jobs::ClaimedJob,
     provider,
@@ -341,7 +341,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             .bind(&job.file_id)
             .execute(&mut *transaction)
             .await?;
-        invalidate_exports(&mut transaction, &job.user_id).await?;
+        advance_revision_and_invalidate_exports(&mut transaction, &job.user_id).await?;
         transaction.commit().await?;
         let _guard = state.file_mutation.lock().await;
         state
@@ -400,7 +400,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             .bind(&job.file_id)
             .execute(&mut *transaction)
             .await?;
-        invalidate_exports(&mut transaction, &job.user_id).await?;
+        advance_revision_and_invalidate_exports(&mut transaction, &job.user_id).await?;
         transaction.commit().await?;
     }
     Ok(())
@@ -596,21 +596,6 @@ async fn extract_page(
     ))
 }
 
-async fn invalidate_exports(
-    connection: &mut sqlx::SqliteConnection,
-    user: &str,
-) -> Result<(), AppError> {
-    sqlx::query(queries::TOUCH_USER_DATA)
-        .bind(user)
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query(queries::INVALIDATE_EXPORTS)
-        .bind(user)
-        .execute(&mut *connection)
-        .await?;
-    Ok(())
-}
-
 async fn save_output(
     state: &AppState,
     job: &ClaimedJob,
@@ -636,7 +621,7 @@ async fn save_output(
         .bind(now()?)
         .execute(&mut *transaction)
         .await?;
-    invalidate_exports(&mut transaction, &job.user_id).await?;
+    advance_revision_and_invalidate_exports(&mut transaction, &job.user_id).await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -665,7 +650,7 @@ async fn save_input(
         .bind(now()?)
         .execute(&mut *transaction)
         .await?;
-    invalidate_exports(&mut transaction, &job.user_id).await?;
+    advance_revision_and_invalidate_exports(&mut transaction, &job.user_id).await?;
     transaction.commit().await?;
     Ok(())
 }

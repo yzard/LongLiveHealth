@@ -1,7 +1,7 @@
 //! Revision-bound daily views. Source changes remove results and queue requested views again.
 use crate::{
     authentication::{digest, now},
-    database::{Database, queries},
+    database::{Database, queries, read_data_revision},
     error::AppError,
 };
 use serde_json::Value;
@@ -29,10 +29,7 @@ impl Database {
         let result = self.compute_wellness_day(user, request).await?;
         let revision = result["data_revision"].as_i64().ok_or(AppError::Internal)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let current: Option<i64> = sqlx::query_scalar(queries::USER_DATA_REVISION)
-            .bind(user)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let current: Option<i64> = read_data_revision(&mut *tx, user).await?;
         if current != Some(revision) {
             return Err(AppError::Conflict(
                 "Archive changed; refresh the daily view",

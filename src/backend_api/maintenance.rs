@@ -1,7 +1,7 @@
 use crate::{
     app::AppState,
     authentication::now,
-    database::{Database, queries},
+    database::{Database, queries, read_data_revision},
     error::AppError,
 };
 use futures_util::TryStreamExt;
@@ -17,9 +17,7 @@ use tokio::io::AsyncWriteExt;
 
 impl Database {
     pub async fn data_revision(&self, user_id: &str) -> Result<i64, AppError> {
-        sqlx::query_scalar(queries::USER_DATA_REVISION)
-            .bind(user_id)
-            .fetch_optional(&self.pool)
+        read_data_revision(&self.pool, user_id)
             .await?
             .ok_or(AppError::NotFound)
     }
@@ -34,14 +32,9 @@ impl Database {
             return Err(AppError::Conflict("Report changed; reload before deleting"));
         }
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let updated = sqlx::query(queries::UPDATE_REPORT)
-            .bind(Option::<String>::None)
-            .bind(user_id)
-            .bind(report_id)
-            .bind(revision)
-            .execute(&mut *transaction)
-            .await?;
-        if updated.rows_affected() != 1 {
+        if !crate::reports::update_report(&mut transaction, user_id, report_id, revision, None)
+            .await?
+        {
             return Err(AppError::Conflict("Report changed"));
         }
         let original = self.file(user_id, report_id).await?;
@@ -49,12 +42,7 @@ impl Database {
             original.relative_path,
             format!("derived/{user_id}/{report_id}"),
         ] {
-            sqlx::query(queries::INSERT_CLEANUP)
-                .bind(uuid::Uuid::new_v4().to_string())
-                .bind(path)
-                .bind(now()?)
-                .execute(&mut *transaction)
-                .await?;
+            queue_file_cleanup(&mut transaction, path).await?;
         }
         // Queue only exports that existed at deletion time. A later export must survive this cleanup.
         for row in sqlx::query(queries::ALL_EXPORT_IDS)
@@ -63,12 +51,11 @@ impl Database {
             .await?
         {
             let export_id: String = row.get("export_id");
-            sqlx::query(queries::INSERT_CLEANUP)
-                .bind(uuid::Uuid::new_v4().to_string())
-                .bind(format!("exports/{user_id}/{export_id}.zip"))
-                .bind(now()?)
-                .execute(&mut *transaction)
-                .await?;
+            queue_file_cleanup(
+                &mut transaction,
+                format!("exports/{user_id}/{export_id}.zip"),
+            )
+            .await?;
         }
         sqlx::query(queries::TOMBSTONE_UPLOAD)
             .bind(user_id)
@@ -111,12 +98,7 @@ impl Database {
             return Err(AppError::Forbidden);
         }
         for folder in ["raw", "derived", "tmp", "exports"] {
-            sqlx::query(queries::INSERT_CLEANUP)
-                .bind(uuid::Uuid::new_v4().to_string())
-                .bind(format!("{folder}/{user_id}"))
-                .bind(now()?)
-                .execute(&mut *transaction)
-                .await?;
+            queue_file_cleanup(&mut transaction, format!("{folder}/{user_id}")).await?;
         }
         sqlx::query(queries::DELETE_USER)
             .bind(user_id)
@@ -162,15 +144,27 @@ impl Database {
         if deleted.rows_affected() != 1 {
             return Err(AppError::NotFound);
         }
-        sqlx::query(queries::INSERT_CLEANUP)
-            .bind(uuid::Uuid::new_v4().to_string())
-            .bind(format!("exports/{user_id}/{export_id}.zip"))
-            .bind(now()?)
-            .execute(&mut *transaction)
-            .await?;
+        queue_file_cleanup(
+            &mut transaction,
+            format!("exports/{user_id}/{export_id}.zip"),
+        )
+        .await?;
         transaction.commit().await?;
         Ok(())
     }
+}
+
+pub(crate) async fn queue_file_cleanup(
+    transaction: &mut sqlx::SqliteTransaction<'_>,
+    path: String,
+) -> Result<(), AppError> {
+    sqlx::query(queries::INSERT_CLEANUP)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(path)
+        .bind(now()?)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
 }
 
 pub async fn cleanup(state: &AppState) -> Result<(), AppError> {
@@ -248,9 +242,7 @@ async fn build_export(state: &AppState, user_id: &str, export_id: &str) -> Resul
     )?;
     tokio::fs::create_dir_all(scratch.path()).await?;
     let mut transaction = state.database.pool.begin().await?;
-    let revision: i64 = sqlx::query_scalar(queries::USER_DATA_REVISION)
-        .bind(user_id)
-        .fetch_optional(&mut *transaction)
+    let revision: i64 = read_data_revision(&mut *transaction, user_id)
         .await?
         .ok_or(AppError::NotFound)?;
     let mut table_counts = serde_json::Map::new();
@@ -322,10 +314,7 @@ async fn build_export(state: &AppState, user_id: &str, export_id: &str) -> Resul
         })
         .await?;
     let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let current: Option<i64> = sqlx::query_scalar(queries::USER_DATA_REVISION)
-        .bind(user_id)
-        .fetch_optional(&mut *transaction)
-        .await?;
+    let current: Option<i64> = read_data_revision(&mut *transaction, user_id).await?;
     let status: Option<String> = sqlx::query_scalar(queries::EXPORT_GET)
         .bind(user_id)
         .bind(export_id)
