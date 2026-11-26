@@ -1,4 +1,4 @@
-"""Read and audit a version 1 export without a server or third-party packages."""
+"""Read and audit a version 1 or 2 export without a server or third-party packages."""
 
 import argparse
 import csv
@@ -125,7 +125,7 @@ def audit(path, max_bytes):
         require('manifest.json' in names, 'Missing manifest')
         manifest = read_object(archive, 'manifest.json')
         require(manifest.get('format') == 'longlivehealth-export', 'Unknown archive format')
-        require(type(manifest.get('version')) is int and manifest['version'] == 1, 'Only export version 1 is supported')
+        require(type(manifest.get('version')) is int and manifest['version'] in (1, 2), 'Unsupported export version')
         version = manifest['version']
         require(manifest.get('database_schema_version') in (8, 9), 'Unknown database schema')
         inventory = manifest.get('members')
@@ -158,7 +158,11 @@ def audit(path, max_bytes):
         table_counts = manifest.get('table_counts')
         tables_present = set(table_counts) if isinstance(table_counts, dict) else set()
         require(
-            TABLES - OPTIONAL_LAB_TABLES <= tables_present <= TABLES,
+            (
+                (TABLES - OPTIONAL_LAB_TABLES <= tables_present <= TABLES)
+                if version == 1
+                else tables_present == TABLES | {'named_report_metrics'}
+            ),
             'Invalid table counts',
         )
         require(
@@ -168,7 +172,7 @@ def audit(path, max_bytes):
         dictionary = manifest.get('field_dictionary')
         require(
             isinstance(dictionary, dict)
-            and dictionary.get('version') == 1
+            and dictionary.get('version') == version
             and isinstance(dictionary.get('tables'), dict)
             and set(dictionary['tables']) == tables_present,
             'Invalid semantic field dictionary',
@@ -189,6 +193,7 @@ def audit(path, max_bytes):
         # Retain only the indexes needed for cross-record checks.
         files, reports, observations, revisions, health = set(), {}, {}, set(), {}
         raw_references, health_references = {}, []
+        processing_members = set()
         for table in sorted(tables_present):
             count = 0
             columns = None
@@ -234,11 +239,39 @@ def audit(path, max_bytes):
                     )
                     require(type(row.get('byte_count')) is int and row['byte_count'] > 0, 'Invalid original size')
                     raw_references[raw_path] = (row['sha256'], row['byte_count'])
+                    if version == 2:
+                        processing = row.get('processing_path')
+                        digest = row.get('processing_sha256')
+                        require((processing is None) == (digest is None), 'Incomplete processing copy reference')
+                        if processing is not None:
+                            require(
+                                processing == f'derived/{user}/{key}/input.jpg' and len(processing.split('/')) == 4,
+                                'Invalid processing copy path',
+                            )
+                            require(
+                                processing in inventory
+                                and inventory[processing]['byte_count'] > 0
+                                and inventory[processing]['sha256'] == digest,
+                                'Invalid processing copy digest',
+                            )
+                            processing_members.add(processing)
                 elif table == 'reports':
                     key = row.get('report_id')
                     require(isinstance(key, str) and key not in reports, 'Invalid report ID')
                     reports[key] = row.get('file_id')
                 elif table == 'observations':
+                    if version == 2:
+                        revision = row.get('ocr_revision')
+                        require(
+                            (row.get('status') == 'submitted' and revision is None)
+                            or (
+                                row.get('status') == 'pending'
+                                and type(revision) is int
+                                and type(row.get('current_revision')) is int
+                                and 0 <= revision <= row['current_revision']
+                            ),
+                            'Invalid draft ownership revision',
+                        )
                     key = row.get('observation_id')
                     require(isinstance(key, str) and key not in observations, 'Invalid observation ID')
                     require(
@@ -308,7 +341,7 @@ def audit(path, max_bytes):
             ),
             'Table counts differ from the manifest',
         )
-        expected = expected_tables | {'manifest.json', 'observations.csv'} | raw_references.keys()
+        expected = expected_tables | {'manifest.json', 'observations.csv'} | raw_references.keys() | processing_members
         require(names == expected, 'Missing or undeclared archive members')
         for raw_path, (digest, size) in raw_references.items():
             parts = raw_path.split('/')
@@ -359,7 +392,11 @@ def audit(path, max_bytes):
                 'This checks archive consistency, not medical validity or authenticity.',
                 'The manifest is unsigned and cannot establish authenticity.',
                 'This is not a restore tool or a complete relational schema audit.',
-                'Processing copies are not included.',
+                (
+                    'Version 1 omits processing copies.'
+                    if version == 1
+                    else 'Processing copies use their stored SHA-256 digest.'
+                ),
             ],
         }
 

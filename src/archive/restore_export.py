@@ -1,4 +1,4 @@
-"""Restore a version 1 export into a new directory with a disabled account."""
+"""Restore a version 1 or 2 export into a new directory with a disabled account."""
 
 import argparse
 import csv
@@ -55,12 +55,21 @@ def restore(archive_path, destination, username, max_bytes):
                     connection.execute('BEGIN IMMEDIATE')
                     connection.execute(queries.DEFER_KEYS)
                     connection.execute(queries.CREATE_OWNER, (manifest['user_id'], username, created, revision))
+                    limitations = []
+                    if manifest['version'] == 1:
+                        limitations.append(
+                            'Version 1 omits named report definitions and draft edit provenance. Ambiguous drafts require human review.'
+                        )
                     for table in sorted(audit["tables"]):
                         definitions = queries.columns(connection, table)
                         expected = [
                             dict(name=name, sqlite_type=kind, not_null=bool(required), primary_key_position=key)
                             for name, kind, required, key in definitions
                         ]
+                        if table == 'observations' and manifest['version'] == 2:
+                            expected.append(
+                                dict(name='ocr_revision', sqlite_type='INTEGER', not_null=False, primary_key_position=0)
+                            )
                         check_export.require(
                             manifest['table_columns'][table] == expected,
                             'Archive columns differ from the initial schema',
@@ -69,25 +78,45 @@ def restore(archive_path, destination, username, max_bytes):
                         statement = queries.insert(table, fields)
                         for row in check_export.rows(archive, table + '.jsonl'):
                             target = statement
+                            insert_fields = fields
                             if table == 'observations':
-                                if manifest['database_schema_version'] == 8 and row['status'] == 'confirmed':
-                                    row['status'] = 'submitted'
-                                if row['status'] != 'submitted':
-                                    target = queries.insert('report_drafts', fields)
-                            connection.execute(target, [row[field] for field in fields])
+                                if manifest['database_schema_version'] == 8:
+                                    if row['status'] == 'confirmed':
+                                        row['status'] = 'submitted'
+                                    elif row['status'] == 'rejected':
+                                        row['status'] = 'pending'
+                                        row['current_revision'] += 1
+                                        payload = check_export.parse_json(row['payload_json'])
+                                        payload['ocr_mapping_note'] = (
+                                            'Previously excluded. Review before submitting. '
+                                            + (payload.get('ocr_mapping_note') or '')
+                                        )
+                                        row['payload_json'] = json.dumps(payload, ensure_ascii=False)
+                                if row['status'] == 'pending':
+                                    row.setdefault('ocr_revision', 0)
+                                    insert_fields = [*fields, 'ocr_revision']
+                                    target = queries.insert('report_drafts', insert_fields)
+                            if table == 'raw_files' and manifest['version'] == 1 and row['processing_path']:
+                                limitations.append(
+                                    f"File {row['file_id']} retains its original. Version 1 omitted the JPEG needed for rescan."
+                                )
+                                row['processing_path'] = row['processing_sha256'] = None
+                            connection.execute(target, [row[field] for field in insert_fields])
                     check_export.require(connection.execute(queries.CHECK_DRAFT_OWNERS).fetchone()[0] == 0, "Restored draft ownership is invalid")
                     interrupted = connection.execute(queries.CANCEL_ANALYSIS).rowcount
-                    connection.execute(queries.CLEAR_PROCESSING)
                     connection.execute(queries.REQUEUE_DAILY_VIEWS)
                     check_export.require(
                         not connection.execute(queries.CHECK_KEYS).fetchall(), 'Restored foreign keys are invalid'
                     )
                     check_export.require(
-                        connection.execute(queries.CHECK_DATABASE).fetchall() == [('ok',)],
+                        all(
+                            connection.execute(query).fetchall() == [('ok',)]
+                            for query in (queries.CHECK_DATABASE, queries.CHECK_DRAFT_DATABASE)
+                        ),
                         'Restored database is invalid',
                     )
                     for member in archive.infolist():
-                        if not member.filename.startswith('raw/'):
+                        if not member.filename.startswith(('raw/', 'derived/')):
                             continue
                         output = destination / member.filename
                         output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -107,9 +136,10 @@ def restore(archive_path, destination, username, max_bytes):
                     original_files=audit['original_files'],
                     account_status='disabled',
                     interrupted_analyses=interrupted,
+                    limitations=limitations,
                     notes=[
                         'Set a new password and enable the account before use.',
-                        'Sessions, worker jobs, processing copies, exports and provider secrets are not restored.',
+                        'Sessions, worker jobs, exports and provider secrets are not restored.',
                         'Source originals, current records and completed analyses retain their contents.',
                     ],
                 )

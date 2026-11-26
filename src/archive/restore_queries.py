@@ -8,13 +8,13 @@ SET_VERSION = 'PRAGMA user_version = 9'
 DEFER_KEYS = 'PRAGMA defer_foreign_keys = ON'
 FOREIGN_KEYS = 'PRAGMA foreign_keys = ON'
 CHECK_KEYS = 'PRAGMA foreign_key_check'
-CHECK_DATABASE = 'PRAGMA integrity_check'
+CHECK_DATABASE = 'PRAGMA main.integrity_check'
+CHECK_DRAFT_DATABASE = 'PRAGMA draft.integrity_check'
 CANCEL_ANALYSIS = """
 UPDATE analysis_runs
    SET status = 'failed', error_code = 'restore_interrupted'
  WHERE status IN ('queued', 'running')
 """
-CLEAR_PROCESSING = 'UPDATE raw_files SET processing_path = NULL, processing_sha256 = NULL'
 
 
 def columns(connection, table):

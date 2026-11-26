@@ -85,6 +85,10 @@ pub const LINK_LAB_METRIC_LOINC: &str =
     "INSERT INTO lab_metric_loinc_links (user_id, loinc_code, metric_id) VALUES (?,?,?)";
 pub const EXPORT_TABLES: &[(&str, &str)] = &[
     (
+        "named_report_metrics",
+        "SELECT * FROM named_report_metrics WHERE user_id = ?",
+    ),
+    (
         "lab_metric_aliases",
         "SELECT * FROM lab_metric_aliases WHERE user_id = ?",
     ),
@@ -121,7 +125,7 @@ pub const EXPORT_TABLES: &[(&str, &str)] = &[
     ),
     (
         "observations",
-        "SELECT * FROM review_observations WHERE user_id = ?",
+        "SELECT o.*, CASE WHEN o.status = 'pending' THEN coalesce(d.ocr_revision,0) END AS ocr_revision FROM review_observations o LEFT JOIN draft.observations d ON o.observation_id=d.observation_id AND o.user_id=d.user_id AND o.current_revision=d.current_revision WHERE o.user_id = ?",
     ),
     (
         "report_relations",
@@ -857,7 +861,7 @@ pub fn measurement_history_query() -> String {
 pub const ATTACH_DRAFTS: &str = "ATTACH DATABASE ? AS draft";
 pub const REVIEW_OBSERVATIONS_VIEW: &str = r#"
 CREATE TEMP VIEW review_observations AS
-SELECT o.* FROM main.observations o WHERE NOT EXISTS (
+SELECT o.observation_id, o.user_id, o.report_id, o.current_revision, o.status, o.payload_json, o.updated_at, o.candidate_key FROM main.observations o WHERE NOT EXISTS (
  SELECT 1 FROM draft.observations d WHERE d.observation_id=o.observation_id AND d.current_revision>o.current_revision)
 UNION ALL
 SELECT d.observation_id, d.user_id, d.report_id, d.current_revision, d.status, d.payload_json, d.updated_at, d.candidate_key FROM draft.observations d WHERE EXISTS (SELECT 1 FROM main.reports r WHERE r.user_id=d.user_id AND r.report_id=d.report_id)

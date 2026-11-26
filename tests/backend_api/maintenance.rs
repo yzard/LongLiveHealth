@@ -36,6 +36,28 @@ async fn export_contains_raw_and_revisions_without_credentials_and_delete_cleans
     .unwrap();
     sqlx::query("INSERT INTO derived_results (result_id,user_id,kind,algorithm_version,input_revision,parameters_json,input_json,output_json,created_at) VALUES ('archived-result',?,'behavior_association','retired',0,'{}','{}','{}',0)")
         .bind(&user.user_id).execute(&pool).await.unwrap();
+    let named = format!("reported:{}", "1".repeat(64));
+    sqlx::query("INSERT INTO lab_metric_aliases(user_id,metric_id,display_name) VALUES (?,?,?)")
+        .bind(&user.user_id)
+        .bind(&named)
+        .bind("Renamed item")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO named_report_metrics(user_id,metric_id,printed_name,standard_unit,loinc_code) VALUES (?,?,?,?,?)")
+        .bind(&user.user_id).bind(&named).bind("Printed item").bind("").bind("50560-2").execute(&pool).await.unwrap();
+    let drafts = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        state.config.data_dir.join("draft.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query("UPDATE observations SET ocr_revision=0 WHERE user_id=?")
+        .bind(&user.user_id)
+        .execute(&drafts)
+        .await
+        .unwrap();
+    drafts.close().await;
     pool.close().await;
     let export = state.database.request_export(&user.user_id).await.unwrap();
     assert!(
@@ -83,7 +105,7 @@ async fn export_contains_raw_and_revisions_without_credentials_and_delete_cleans
     );
     let checked: serde_json::Value = serde_json::from_slice(&checker.stdout).unwrap();
     assert_eq!(checked["status"], "passed");
-    assert_eq!(checked["format_version"], 1);
+    assert_eq!(checked["format_version"], 2);
     assert!(checked["member_sha256_checked"].as_u64().unwrap() >= 19);
     assert_eq!(checked["document_sha256_checked"], 1);
     assert_eq!(checked["health_payloads_checked"], 3);
@@ -148,6 +170,32 @@ async fn export_contains_raw_and_revisions_without_credentials_and_delete_cleans
     .await
     .unwrap();
     assert_eq!(historical, 1);
+    let definition:(String,String,String,String)=sqlx::query_as("SELECT a.display_name,n.printed_name,n.standard_unit,n.loinc_code FROM named_report_metrics n JOIN lab_metric_aliases a USING(user_id,metric_id) WHERE n.user_id=? AND n.metric_id=?")
+        .bind(&user.user_id).bind(&named).fetch_one(&restored_pool).await.unwrap();
+    assert_eq!(
+        definition,
+        (
+            "Renamed item".into(),
+            "Printed item".into(),
+            "".into(),
+            "50560-2".into()
+        )
+    );
+    let drafts = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        restored_path.join("draft.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT ocr_revision FROM observations WHERE user_id=?")
+            .bind(&user.user_id)
+            .fetch_one(&drafts)
+            .await
+            .unwrap(),
+        0
+    );
+    drafts.close().await;
     restored_pool.close().await;
     assert_eq!(
         restored_db

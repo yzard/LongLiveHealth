@@ -116,6 +116,90 @@ async fn heic_original_is_preserved_and_jpeg_is_only_a_processing_copy() {
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(replay["replayed"], true);
     let file_id = file["file_id"].as_str().unwrap();
+    let export = state.database.request_export(&user.user_id).await.unwrap();
+    assert!(
+        longlivehealth::maintenance::export_next(&state)
+            .await
+            .unwrap()
+    );
+    let archive = state
+        .config
+        .data_dir
+        .join("exports")
+        .join(&user.user_id)
+        .join(format!("{export}.zip"));
+    let destination = tempfile::tempdir().unwrap();
+    let restored = destination.path().join("restored");
+    let process = std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../archive/restore_export.py"
+        ))
+        .arg(archive)
+        .arg("--destination")
+        .arg(&restored)
+        .args(["--username", "alice", "--max-bytes", "10485760"])
+        .output()
+        .unwrap();
+    assert!(
+        process.status.success(),
+        "{}",
+        String::from_utf8_lossy(&process.stderr)
+    );
+    let (provider, mock) = super::provider::mock().await;
+    let mut config = (*state.config).clone();
+    config.data_dir = restored;
+    config.llm.base_url = provider;
+    let restored = longlivehealth::app::AppState::open(config).await.unwrap();
+    restored
+        .database
+        .enable_user(
+            "alice",
+            &longlivehealth::authentication::hash_password("correct-password-123".into())
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let token = crate::token(&restored, "alice").await;
+    let download = longlivehealth::app::create_application(restored.clone())
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/files/{file_id}/download"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(
+        download
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .as_ref(),
+        original
+    );
+    restored
+        .database
+        .rescan_report(&user.user_id, file_id, 1)
+        .await
+        .unwrap();
+    assert!(
+        longlivehealth::worker::extract_next(&restored)
+            .await
+            .unwrap()
+    );
+    let job = restored
+        .database
+        .job_by_file(&user.user_id, file_id)
+        .await
+        .unwrap();
+    assert_eq!(job.status, "succeeded");
+    mock.abort();
     state
         .database
         .delete_report(&user.user_id, file_id, 1)

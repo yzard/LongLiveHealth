@@ -758,7 +758,7 @@ try:
         assert 'sessions.jsonl' not in archive.namelist()
         assert 'observations.jsonl' in archive.namelist()
         assert 'observation_revisions.jsonl' not in archive.namelist()
-        assert json.loads(archive.read('manifest.json'))['version'] == 1
+        assert json.loads(archive.read('manifest.json'))['version'] == 2
         if options.load:
             assert sum(
                 json.loads(line)['platform'] == 'apple_health'

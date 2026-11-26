@@ -175,7 +175,7 @@ Manual edits require the next version. A stale version or a change of entry type
 
 `wellness/review` 接收 `start_at`、`end_at` 与 `timezone`。它使用手动日志的 366 天、1000 项与 4 MiB 限制，返回每日已记录合计、缺项数量、配对测量与窗口力量纪录。没有日志的日期不补零。宏量完整只表示已有日志中的字段齐全。力量纪录按动作名称与重复次数分开，不预测 1RM。结果包含输入 ID/版本、算法版本与账户修订。
 
-导出 v1 的 `members` 对除 `manifest.json` 外的每个成员记录 SHA-256 和字节数。`table_counts` 记录各表行数，`table_columns` 记录 SQLite 列结构，`database_schema_version` 为 9。清单未签名。修改清单和全部内容后重算摘要，仍不能据此证明真实性。独立读取器仅支持第一版格式，不保留历史格式兼容。
+导出 v2 的 `members` 对除 `manifest.json` 外的每个成员记录 SHA-256 和字节数。`table_counts` 记录各表行数，`table_columns` 记录 SQLite 列结构，`database_schema_version` 为 9。清单未签名。修改清单和全部内容后重算摘要，仍不能据此证明真实性。独立读取器支持 v1 和 v2。v2 还保留命名血检项目、草稿的 OCR 修订号以及 HEIC 原件的处理 JPEG。
 
 `wellness/import/tcx` 接收与 GPX 相同的 `filename` 和 UTF-8 `xml`。单文件支持一个 TCX v2 Activity，最多 4 MiB、1000 圈和 50000 点，覆盖不超过七天。不要求 GPS，因此可保留室内训练。使用来源圈次距离，来源计时与经过时间分开。保存心率、踏频、海拔、位置及完整原 XML。扩展字段仍保留在原 XML，不声称全部已标准化。依据 [Garmin TCX v2 schema](https://www8.garmin.com/xmlschemas/TrainingCenterDatabasev2.xsd)。导入列表包含 `source_id`。删除请求必须同时提交 `record_id`、`source_id` 和 `expected_version`。
 
@@ -333,7 +333,7 @@ Reports are grouped by clinic/laboratory name, e.g. `raw/<user>/function_health/
 PDFs and images from the same source share that folder. Unnamed uploads use `raw/<user>/unassigned/`
 until a source is saved. Directory names are sanitized independently from display names.
 No source directories are pre-created. Only the current schema and user-first layout are supported.
-Complete raw originals remain retained; legacy directory converters and online schema upgrades are removed.
+The server retains complete raw originals. Startup accepts main versions 0, 8 and 9 and draft versions 0 through 3. It checks both versions before initialization.
 
 
 Source aliases are stored in `wellness/preferences/get` and `wellness/preferences/save`

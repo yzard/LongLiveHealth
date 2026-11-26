@@ -260,6 +260,10 @@ async fn build_export(state: &AppState, user_id: &str, export_id: &str) -> Resul
             .fetch_all(&mut *transaction)
             .await?;
         table_columns.insert((*table).into(), json!(columns.into_iter().map(|r|json!({"name":r.get::<String,_>("name"),"sqlite_type":r.get::<String,_>("type"),"not_null":r.get::<i64,_>("notnull")!=0,"primary_key_position":r.get::<i64,_>("pk")})).collect::<Vec<_>>()));
+        if *table == "observations" {
+            table_columns.get_mut(*table).and_then(Value::as_array_mut).ok_or(AppError::Internal)?.push(
+                json!({"name":"ocr_revision","sqlite_type":"INTEGER","not_null":false,"primary_key_position":0}));
+        }
         let mut count = 0_u64;
         let mut output =
             tokio::fs::File::create(scratch.path().join(format!("{table}.jsonl"))).await?;
@@ -297,7 +301,7 @@ async fn build_export(state: &AppState, user_id: &str, export_id: &str) -> Resul
     transaction.commit().await?;
     let field_dictionary: Value =
         serde_json::from_str(include_str!("../archive/field_dictionary.json"))?;
-    let manifest = json!({"field_dictionary":field_dictionary,"format":"longlivehealth-export","version":1,"database_schema_version":9,"table_counts":table_counts,"table_columns":table_columns,"data_revision":revision,"user_id":user_id,"created_at":now()?,
+    let manifest = json!({"field_dictionary":field_dictionary,"format":"longlivehealth-export","version":2,"database_schema_version":9,"table_counts":table_counts,"table_columns":table_columns,"data_revision":revision,"user_id":user_id,"created_at":now()?,
         "conversion_version":crate::laboratory::CONVERSION_VERSION,"metrics":crate::laboratory::metrics(),"tables":queries::EXPORT_TABLES.iter().map(|(name,_)|format!("{name}.jsonl")).collect::<Vec<_>>(),"raw_directory":"raw/","csv":"observations.csv",
         "notes":"JSONL is lossless. CSV formula-leading text is prefixed with an apostrophe. No passwords, sessions or provider secrets are exported."});
     tokio::fs::write(
@@ -438,6 +442,31 @@ fn write_zip(directory: &Path, raw: &Path) -> Result<(), AppError> {
         .lines()
         {
             let row: Value = serde_json::from_str(&line?)?;
+            if table == "raw_files"
+                && let Some(processing) = row["processing_path"].as_str()
+            {
+                let owner = row["user_id"].as_str().ok_or(AppError::Internal)?;
+                let id = row["file_id"].as_str().ok_or(AppError::Internal)?;
+                if uuid::Uuid::parse_str(owner).is_err()
+                    || uuid::Uuid::parse_str(id).is_err()
+                    || processing != format!("derived/{owner}/{id}/input.jpg")
+                {
+                    return Err(AppError::Internal);
+                }
+                archive
+                    .start_file(processing, options)
+                    .map_err(|_| AppError::Internal)?;
+                let mut member = DigestMember::new(&mut archive);
+                std::io::copy(&mut std::fs::File::open(raw.join(processing))?, &mut member)?;
+                let digest = member.finish();
+                if digest["sha256"] != row["processing_sha256"]
+                    || members.insert(processing.into(), digest).is_some()
+                {
+                    return Err(AppError::Conflict(
+                        "Processing copy differs from its stored digest",
+                    ));
+                }
+            }
             let path = row[path_key].as_str().ok_or(AppError::Internal)?;
             if !crate::raw::valid_relative_path(path) {
                 return Err(AppError::Internal);

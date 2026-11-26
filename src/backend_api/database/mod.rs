@@ -32,19 +32,50 @@ pub struct Credentials {
     pub must_change_password: bool,
 }
 
+async fn stored_version(path: &Path) -> Result<i64, AppError> {
+    use sqlx::Connection;
+    if !tokio::fs::try_exists(path).await? {
+        return Ok(0);
+    }
+    // A closed database without a WAL needs no journal sidecars for a version read.
+    // An existing WAL can contain a newer committed version than the main header.
+    let wal = path.with_extension("sqlite-wal");
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .immutable(!tokio::fs::try_exists(wal).await?);
+    let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+    let version = sqlx::query_scalar(queries::SCHEMA_VERSION)
+        .fetch_one(&mut connection)
+        .await?;
+    connection.close().await?;
+    Ok(version)
+}
+
 impl Database {
     pub async fn open(directory: &Path) -> Result<Self, AppError> {
+        let main_path = directory.join("database.sqlite");
+        let draft_path = directory.join("draft.sqlite");
+        if !matches!(stored_version(&main_path).await?, 0 | 8 | 9) {
+            return Err(AppError::Conflict(
+                "Run the offline storage migration before starting this server",
+            ));
+        }
+        if !matches!(stored_version(&draft_path).await?, 0..=3) {
+            return Err(AppError::Conflict(
+                "Unsupported report draft database version",
+            ));
+        }
         tokio::fs::create_dir_all(directory).await?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             tokio::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).await?;
         }
-        let draft_path = directory.join("draft.sqlite");
         drafts::initialize(&draft_path).await?;
         let draft_path = draft_path.to_string_lossy().into_owned();
         let options = SqliteConnectOptions::new()
-            .filename(directory.join("database.sqlite"))
+            .filename(main_path)
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
@@ -528,5 +559,49 @@ mod original_download_tests {
         reader.read_to_end(&mut bytes).await.unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!(&bytes, b"bytes");
+    }
+}
+
+#[cfg(test)]
+mod version_preflight_tests {
+    use super::*;
+    use sqlx::Connection;
+
+    #[tokio::test]
+    async fn unsupported_pairs_leave_closed_files_and_directory_inventory_unchanged() {
+        for (main, draft) in [(99, 1), (8, 99), (99, 0)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut snapshots = Vec::new();
+            for (name, version) in [("database.sqlite", main), ("draft.sqlite", draft)] {
+                let path = directory.path().join(name);
+                if version == 0 {
+                    continue;
+                }
+                let mut db = sqlx::SqliteConnection::connect_with(
+                    &SqliteConnectOptions::new()
+                        .filename(&path)
+                        .create_if_missing(true),
+                )
+                .await
+                .unwrap();
+                sqlx::query(&format!("PRAGMA user_version={version}"))
+                    .execute(&mut db)
+                    .await
+                    .unwrap();
+                db.close().await.unwrap();
+                snapshots.push((path.clone(), std::fs::read(path).unwrap()));
+            }
+            assert!(matches!(
+                Database::open(directory.path()).await,
+                Err(AppError::Conflict(_))
+            ));
+            assert_eq!(
+                std::fs::read_dir(directory.path()).unwrap().count(),
+                snapshots.len()
+            );
+            for (path, expected) in snapshots {
+                assert_eq!(std::fs::read(path).unwrap(), expected);
+            }
+        }
     }
 }

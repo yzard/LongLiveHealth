@@ -6,15 +6,15 @@ The product is named **Long Live Health**. The GitHub repository is `yzard/LongL
 
 开源、可自托管的 health data center（健康数据中心）。目标是读取不同设备和平台的可用数据，统一整合、保存与导出，并提供辅助分析。项目采用 [MIT 许可证](LICENSE)，完全没有硬件产品；没有公开接口、健康平台或文件导出通道的封闭设备不支持。
 
-当前实现：Rust + SQLite `backend_api`、iOS 和 Android 客户端。API 内置血检 OCR 的页面预处理、提示词和结果校验；OCR 与 Analytics 共用 `[llm]` 配置，调用 Desk 的 local_llm / Strata（`qwen3.8-flash-next-iq3_s`）。Long Live Health 只部署一个业务服务，不运行模型进程。
+当前实现：Rust + SQLite `backend_api`、iOS 和 Android 客户端。API 内置血检 OCR 的页面预处理、提示词和结果校验；OCR 与 Analytics 共用 `[llm]` 配置，通过配置的模型名称调用推理服务。Long Live Health 只部署一个业务服务，不运行模型进程。
 
 Android 测试版已可安装：共用 Swift 核心、应用状态和页面源码，iOS 保留原生 SwiftUI 风格。Android 模拟器已验证主要流程、双栏布局和 Health Connect；Z Fold 8 真机验收待进行。[Android 安装与构建](docs/runbooks/android.md)。[跨平台范围与验证进度](docs/architecture/android-parity.md)。
 
 Web GUI 由 API 直接提供，并嵌入 API Docker 镜像。打开服务器根地址即可登录，浏览报告、原件、指标趋势与已同步的健康明细，运行服务器配置的血脂 AI 预设。报告导入、复核及健康平台读写由移动端完成。[网页使用与验证](docs/runbooks/webgui.md)。
 
-新增每日概览、共享偏好、事件线、领域日志与回顾、睡眠会话和条件 SRI、设备趋势、呼吸计时、GPX/TCX 导入及带摘要清单的 v4 导出。[实施状态](docs/implementation-whoop-bevel.md)列出各工作包仍缺的内容，[本次验证](docs/validation/wellness-2026-10-06.md)记录证据。完整 WHOOP/Bevel 功能并集尚未实现。
+新增每日概览、共享偏好、事件线、领域日志与回顾、睡眠会话和条件 SRI、设备趋势、呼吸计时、GPX/TCX 导入及带摘要清单的 v2 导出。[实施状态](docs/implementation-whoop-bevel.md)列出各工作包仍缺的内容，[本次验证](docs/validation/wellness-2026-10-06.md)记录证据。完整 WHOOP/Bevel 功能并集尚未实现。
 
-已实现报告上传/识别/人工复核、可追溯趋势、健康原始数据归档、完整导出删除和默认关闭的个人血脂分析。SQLite 保存当前查询数据、OCR 回复、原件索引与同步断点；完整原件按来源保存到 `data/raw/<user>/<source>/`，不预建文件类型目录。当前使用 schema 7；只支持当前布局，不保留旧目录读写分支。
+已实现报告上传/识别/人工复核、可追溯趋势、健康原始数据归档、完整导出删除和默认关闭的个人血脂分析。SQLite 保存当前查询数据、OCR 回复、原件索引与同步断点；完整原件按来源保存到 `data/raw/<user>/<source>/`，不预建文件类型目录。主库使用 schema 9，草稿库使用 schema 3。启动时先检查两个数据库的版本。
 
 PDF 保留逐页文字与图像证据；当前 17 项指标支持常见单位换算，原始数值、单位和参考范围与标准化结果分别展示。[补齐计划与状态](docs/implementation-document-units.md)记录实施顺序及剩余验收。
 

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "time_contract": "Unix seconds in UTC unless an embedded payload states another format. Clinical date-only fields do not imply midnight.",
   "missing_contract": "Null means unknown or not applicable. It is never an implicit zero.",
   "source_contract": "Health payloads retain provider fields. Unsupported fields are archival evidence, not validated measurements.",
@@ -137,7 +137,8 @@
         "candidate_key": "Extraction candidate identity used to avoid repeated candidates, or null for manual additions.",
         "status": "Current review state.",
         "payload_json": "Current observation values.",
-        "updated_at": "Last update time."
+        "updated_at": "Last update time.",
+        "ocr_revision": "Last draft revision written by OCR. Null for submitted observations."
       }
     },
     "raw_files": {
@@ -148,8 +149,8 @@
         "upload_id": "Client request identifier used to prevent duplicate uploads, scoped to the owner.",
         "original_name": "Original user-visible filename. It is not an extraction destination or executable path.",
         "relative_path": "Archive-relative original file path under raw/<user_id>/<provider>/.",
-        "processing_path": "Historical path of a processing copy. The copy is excluded from exports and cleared during restoration.",
-        "processing_sha256": "SHA-256 of the processing copy, or null. Restoration clears this value with processing_path.",
+        "processing_path": "Path of the JPEG used to process this original. Version 2 includes this member when present.",
+        "processing_sha256": "SHA-256 of the processing JPEG. Null when the original needs no separate copy.",
         "content_type": "Stored MIME type of the original file.",
         "sha256": "Lowercase hexadecimal SHA-256 digest of the original bytes.",
         "byte_count": "Size of the original file in bytes.",
@@ -241,6 +242,16 @@
         "raw_id": "Unique archive revision identifier for a received health record.",
         "raw_offset": "Byte offset of the eight-byte little-endian JSON length prefix; null for a standalone original.",
         "raw_length": "UTF-8 JSON byte length, excluding the prefix; null for a standalone original."
+      }
+    },
+    "named_report_metrics": {
+      "meaning": "Owned definitions for named report items.",
+      "fields": {
+        "user_id": "Owner account identifier.",
+        "metric_id": "Stable laboratory item identifier.",
+        "printed_name": "Original name for the owned item.",
+        "standard_unit": "Standard unit. An empty string permits the source unit.",
+        "loinc_code": "Original LOINC code if available."
       }
     }
   },
