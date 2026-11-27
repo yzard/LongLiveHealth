@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 pub(super) const SCHEMA: &str = include_str!("../prompts/laboratory.schema.json");
 pub(super) static SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| {
@@ -55,8 +55,6 @@ struct Row {
     report_flag: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     sampled_at: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    date_printed: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     section_heading: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -114,24 +112,14 @@ impl CollectionDate {
     }
 }
 
-fn date_supported(
-    date: Option<&str>,
-    printed: Option<&str>,
-    quote: &str,
-    dates: &[CollectionDate],
-) -> bool {
-    match (date, printed) {
-        (None, None) => true,
-        (Some(date), Some(printed)) => {
-            iso_date(date)
-                && nonempty(printed, 64)
-                && (contains_quote(quote, printed)
-                    || dates
-                        .iter()
-                        .any(|d| d.date == date && contains_quote(&d.printed, printed)))
-        }
-        _ => false,
-    }
+type CollectionDates = BTreeMap<String, CollectionDate>;
+
+fn date_supported(date: Option<&str>, quote: &str, dates: &CollectionDates) -> bool {
+    date.is_none_or(|date| {
+        dates
+            .get(date)
+            .is_some_and(|entry| dates.len() == 1 || contains_quote(quote, &entry.printed))
+    })
 }
 
 impl Threshold {
@@ -168,17 +156,38 @@ impl Threshold {
         } else {
             self.quote
         };
-        let existing = item.notes.as_deref().unwrap_or("");
-        if existing.len() + usize::from(!existing.is_empty()) + text.len() > 4096 {
-            return false;
-        }
-        let notes = item.notes.get_or_insert_with(String::new);
-        if !notes.is_empty() {
-            notes.push('\n');
-        }
-        notes.push_str(&text);
-        true
+        append_note(&mut item.notes, &text)
     }
+}
+
+fn append_note(notes: &mut Option<String>, text: &str) -> bool {
+    let existing = notes.as_deref().unwrap_or("");
+    if existing.len() + usize::from(!existing.is_empty()) + text.len() > 4096 {
+        return false;
+    }
+    let notes = notes.get_or_insert_with(String::new);
+    if !notes.is_empty() {
+        notes.push('\n');
+    }
+    notes.push_str(text);
+    true
+}
+
+fn printed_code_identifies(
+    item: &ImportedBloodTestItem,
+    id: &str,
+    catalog: &MetricCatalog,
+) -> bool {
+    laboratory::split_test_code(&item.raw_name)
+        .1
+        .is_some_and(|code| {
+            !laboratory::incompatible_lab_code(code, id)
+                && (laboratory::loinc_metric(code) == Some(id)
+                    || catalog
+                        .loinc_codes
+                        .get(id)
+                        .is_some_and(|codes| codes.contains(code)))
+        })
 }
 
 const REVIEW_PROPOSAL: &str = "Review the proposed item against the source.";
@@ -217,7 +226,8 @@ fn apply_proposal(
                     id,
                     account,
                     catalog.printed_aliases.get(id),
-                ))
+                )
+                || printed_code_identifies(item, id, catalog))
             && laboratory::association_units_compatible(
                 id,
                 laboratory::metric_standard_unit(id, account),
@@ -246,11 +256,51 @@ fn apply_proposal(
 }
 
 impl Row {
+    fn split_result_suffix(&mut self) {
+        let raw = self.raw_result.trim();
+        let number = ["<=", ">=", "<", ">", "≤", "≥"]
+            .iter()
+            .find_map(|prefix| raw.strip_prefix(prefix))
+            .unwrap_or(raw)
+            .trim_start();
+        let digit = |c: char| c.is_ascii_digit();
+        let mut rest = number.trim_start_matches(digit);
+        if rest.len() == number.len() {
+            return;
+        }
+        if let Some(fraction) = rest.strip_prefix('.').filter(|s| s.starts_with(digit)) {
+            rest = fraction.trim_start_matches(digit);
+        }
+        let suffix = rest.trim();
+        if suffix.is_empty() {
+            return;
+        }
+        let unit = self.raw_unit.as_deref().unwrap_or("").trim();
+        let annotation = suffix.strip_prefix(unit).unwrap_or(suffix).trim();
+        if !annotation.is_empty() {
+            if annotation.len() > 32
+                || !annotation
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .is_some_and(|s| !s.contains(['(', ')']))
+                || !self.quote.contains(annotation)
+            {
+                return;
+            }
+            if !self.notes.as_deref().unwrap_or("").contains(annotation)
+                && !append_note(&mut self.notes, annotation)
+            {
+                return;
+            }
+        }
+        self.raw_result = raw[..raw.len() - rest.len()].to_owned();
+    }
+
     fn project(
         mut self,
         page: i64,
         catalog: &MetricCatalog,
-        dates: &[CollectionDate],
+        dates: &CollectionDates,
         warnings: &mut Vec<String>,
         index: usize,
     ) -> Result<ImportedBloodTestItem, &'static str> {
@@ -271,12 +321,8 @@ impl Row {
         {
             return Err("invalid row fields");
         }
-        if !date_supported(
-            self.sampled_at.as_deref(),
-            self.date_printed.as_deref(),
-            &self.quote,
-            dates,
-        ) {
+        self.split_result_suffix();
+        if !date_supported(self.sampled_at.as_deref(), &self.quote, dates) {
             self.sampled_at = None;
             warnings.push(format!(
                 "Row {index} collection date lacks valid printed evidence."
@@ -341,32 +387,35 @@ impl Page {
             && page.page == requested
             && page.schema_version == super::PROMPT_VERSION
             && page.observations.len() <= 2000
-            && page.collection_dates.len() <= 8
             && page.warnings.len() <= 64
             && page.warnings.iter().all(|s| nonempty(s, 1024)))
         .then_some(page)
     }
 
-    fn accepted_dates(&mut self, layer: Option<&str>) -> Vec<CollectionDate> {
-        self.collection_dates
-            .drain(..)
-            .filter_map(|value| {
-                let date = serde_json::from_value::<CollectionDate>(value)
-                    .ok()
-                    .filter(|d| d.supported(layer));
-                if date.is_none() {
-                    self.warnings
-                        .push("A collection date lacks printed evidence.".into());
-                }
-                date
-            })
-            .collect()
+    fn accepted_dates(&mut self, layer: Option<&str>) -> CollectionDates {
+        let mut dates = CollectionDates::new();
+        let mut unsupported = false;
+        for value in self.collection_dates.drain(..) {
+            if let Some(date) = serde_json::from_value::<CollectionDate>(value)
+                .ok()
+                .filter(|d| d.supported(layer))
+            {
+                dates.entry(date.date.clone()).or_insert(date);
+            } else {
+                unsupported = true;
+            }
+        }
+        if unsupported {
+            self.warnings
+                .push("A collection date lacks printed evidence.".into());
+        }
+        dates
     }
-    fn diagnostics(&self, dates: &[CollectionDate], can_fill: bool) -> Vec<Value> {
+
+    fn diagnostics(&self, dates: &CollectionDates, can_fill: bool) -> Vec<Value> {
         super::observation_issues(&self.observations, self.page, can_fill, |row| {
             date_supported(
                 row["sampled_at"].as_str(),
-                row["date_printed"].as_str(),
                 row["quote"].as_str().unwrap_or(""),
                 dates,
             )
@@ -375,20 +424,16 @@ impl Page {
 }
 
 fn page_collection_date<'a>(
-    dates: &'a [CollectionDate],
+    dates: &'a CollectionDates,
     previous: Option<&'a str>,
     warnings: &mut Vec<String>,
 ) -> Option<&'a str> {
-    let Some(first) = dates.first() else {
-        return previous;
-    };
-    if dates.iter().all(|d| d.date == first.date) {
-        return Some(&first.date);
+    match dates.len() {
+        0 => return previous,
+        1 => return dates.keys().next().map(String::as_str),
+        2..=8 => warnings.push("This page has more than one collection date; rows without their own date need review.".into()),
+        _ => warnings.push("This page has more than eight distinct collection dates; rows without their own date need review.".into()),
     }
-    warnings.push(
-        "This page has more than one collection date; rows without their own date need review."
-            .into(),
-    );
     None
 }
 
@@ -441,7 +486,8 @@ pub(super) fn decode(
     }
     let mut observations: Vec<_> = rows.into_iter().flatten().collect();
     let report_collection_date = collections
-        .first()
+        .values()
+        .next()
         .filter(|first| {
             page == 1
                 && page_collection_date.is_some()

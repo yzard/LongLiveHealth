@@ -57,7 +57,6 @@ def validate(page: dict) -> None:
             or (candidate.get('report_flag') or '') != flag
             or candidate.get('sampled_at') != DATE
             or source.get('sampled_at') is not None
-            or source.get('date_printed') is not None
         ):
             raise ValueError(f'Incorrect result, flag, or collection date for synthetic row {name}')
         if result == '未检测' and candidate.get('ocr_mapping_note') != 'No measurement was performed.':

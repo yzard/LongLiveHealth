@@ -577,7 +577,7 @@ pub(crate) fn resolved_report_metric<'a>(
 
 // These codes are used with misleading labels in some reports. Their
 // LOINC properties are not equivalent to the catalog candidates below.
-fn incompatible_lab_code(code: &str, metric: &str) -> bool {
+pub(crate) fn incompatible_lab_code(code: &str, metric: &str) -> bool {
     matches!(
         (code, metric),
         ("15210-8", "thyroglobulin_antibodies")

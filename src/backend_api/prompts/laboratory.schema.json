@@ -32,7 +32,7 @@
     "row": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["raw_name", "raw_lab_code", "raw_result", "raw_unit", "reference_range", "report_flag", "sampled_at", "date_printed", "section_heading", "notes", "quote", "metric_id", "new_item", "review_note"],
+      "required": ["raw_name", "raw_lab_code", "raw_result", "raw_unit", "reference_range", "report_flag", "sampled_at", "section_heading", "notes", "quote", "metric_id", "new_item", "review_note"],
       "properties": {
         "raw_name": {"type": "string", "minLength": 1, "maxLength": 256},
         "raw_lab_code": {"type": ["string", "null"], "maxLength": 128},
@@ -41,7 +41,6 @@
         "reference_range": {"$ref": "#/$defs/text"},
         "report_flag": {"type": ["string", "null"], "maxLength": 256},
         "sampled_at": {"anyOf": [{"$ref": "#/$defs/date"}, {"type": "null"}]},
-        "date_printed": {"type": ["string", "null"], "maxLength": 64},
         "section_heading": {"type": ["string", "null"], "maxLength": 160},
         "notes": {"$ref": "#/$defs/text"},
         "quote": {"type": "string", "minLength": 1, "maxLength": 8192},

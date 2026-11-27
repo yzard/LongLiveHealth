@@ -103,13 +103,17 @@ pub(crate) async fn database_metrics(
 #[serde(tag = "code", rename_all = "snake_case")]
 enum CompletionError {
     InferenceServiceFailed,
-    InvalidStructuredOutput,
+    InvalidStructuredOutput {
+        #[serde(skip)]
+        stopped: bool,
+    },
 }
 
 #[derive(Serialize)]
 pub struct DecodedCompletion {
     #[serde(skip)]
     pub status_code: u16,
+    attempts: u8,
     pub(crate) model: String,
     engine: &'static str,
     prompt_version: &'static str,
@@ -125,9 +129,9 @@ impl DecodedCompletion {
     pub(crate) fn into_page(self) -> Result<(ExtractedPage, String, String), AppError> {
         match (self.page, self.content, self.error) {
             (Some(page), Some(content), None) => Ok((page, content, self.model)),
-            (_, _, Some(CompletionError::InvalidStructuredOutput)) => Err(AppError::Invalid(
-                "OCR service returned invalid structured output",
-            )),
+            (_, _, Some(CompletionError::InvalidStructuredOutput { .. })) => Err(
+                AppError::Invalid("OCR service returned invalid structured output"),
+            ),
             _ => Err(AppError::ProviderUnavailable),
         }
     }
@@ -145,7 +149,7 @@ pub(crate) async fn extract(
     let maximum_image_pixels = config.storage.maximum_image_pixels;
     let prompt_metrics = catalog_metrics.clone();
     let page_evidence = evidence.clone();
-    let messages = cpu
+    let mut messages = cpu
         .run_background(move || {
             prepare_messages(
                 page,
@@ -162,10 +166,28 @@ pub(crate) async fn extract(
         .extra_body
         .get_or_insert_with(Default::default)
         .insert("max_tokens".into(), json!(config.extraction.output_tokens));
-    let reply = crate::provider::complete_once(&provider, messages).await?;
-    let model = provider.model.clone();
-    cpu.run_background(move || Ok(decode(reply, &model, page, &catalog_metrics, &evidence)))
-        .await
+    let request = async |messages| {
+        let reply = crate::provider::complete_once(&provider, Value::Array(messages)).await?;
+        let model = provider.model.clone();
+        let catalog = catalog_metrics.clone();
+        let evidence = evidence.clone();
+        cpu.run_background(move || Ok(decode(reply, &model, page, &catalog, &evidence)))
+            .await
+    };
+    let mut decoded = request(messages.clone()).await?;
+    if matches!(
+        decoded.error,
+        Some(CompletionError::InvalidStructuredOutput { stopped: true })
+    ) {
+        tracing::warn!(page, "Retrying invalid OCR page after a completed reply");
+        messages.extend([
+            json!({"role":"assistant","content":decoded.content.take().unwrap_or_default()}),
+            json!({"role":"user","content":format!("That reply is not a valid page object for the schema. Reply with the complete page object only, starting with {{\"schema_version\":\"{PROMPT_VERSION}\",\"page\":{page}.")}),
+        ]);
+        decoded = request(messages).await?;
+        decoded.attempts = 2;
+    }
+    Ok(decoded)
 }
 
 pub fn prepare_messages(
@@ -175,7 +197,7 @@ pub fn prepare_messages(
     pixel_budget: u64,
     maximum_pixels: u64,
     catalog: &MetricCatalog,
-) -> Result<serde_json::Value, AppError> {
+) -> Result<Vec<Value>, AppError> {
     use base64::Engine;
     use image::ImageDecoder;
     use std::io::Cursor;
@@ -247,10 +269,10 @@ pub fn prepare_messages(
         "source_qualified_aliases": crate::laboratory_names::SOURCE_QUALIFIED_ALIASES,
         "laboratory_metric_catalog": laboratory_metric_catalog,
     });
-    Ok(json!([
-        {"role":"system","content":page::SYSTEM_PROMPT.as_str()},
-        {"role":"user","content":[{"type":"text","text":evidence.to_string()},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(png.into_inner()))}}]}
-    ]))
+    Ok(vec![
+        json!({"role":"system","content":page::SYSTEM_PROMPT.as_str()}),
+        json!({"role":"user","content":[{"type":"text","text":evidence.to_string()},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(png.into_inner()))}}]}),
+    ])
 }
 
 fn sanitize_metadata(
@@ -284,13 +306,13 @@ pub fn decode(
     let parsed = serde_json::from_str::<serde_json::Value>(&reply.response_body).ok();
     let choice = parsed.as_ref().and_then(|v| v["choices"].get(0));
     let content = choice.and_then(|v| v["message"]["content"].as_str());
+    let stopped = choice.is_some_and(|c| c["finish_reason"] == "stop");
     let mut status_code = reply.status_code;
     let mut output = None;
     let error = if !(200..300).contains(&status_code) {
         Some(CompletionError::InferenceServiceFailed)
-    } else if let Some(mut rows) = choice
-        .filter(|c| c["finish_reason"] == "stop")
-        .and(content)
+    } else if let Some(mut rows) = content
+        .filter(|_| stopped)
         .and_then(|text| page::decode(text, page, catalog, evidence))
     {
         sanitize_metadata(
@@ -311,9 +333,10 @@ pub fn decode(
         None
     } else {
         status_code = 422;
-        Some(CompletionError::InvalidStructuredOutput)
+        Some(CompletionError::InvalidStructuredOutput { stopped })
     };
     DecodedCompletion {
+        attempts: 1,
         status_code,
         model: model.into(),
         engine: "strata",

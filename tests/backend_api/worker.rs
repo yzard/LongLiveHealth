@@ -453,7 +453,10 @@ async fn rescan_submits_every_original_page_and_publishes_only_after_a_complete_
         &app,
         &token,
         &uuid::Uuid::new_v4().to_string(),
-        &super::documents::text_pdf(&[&["Glucose page 1"], &["Glucose page 2"]]),
+        &super::documents::text_pdf(&[
+            &["Glucose page 1", "Collected 2026-08-01"],
+            &["Glucose page 2", "Collected 2026-08-01"],
+        ]),
     )
     .await;
     let report = response["file"]["file_id"].as_str().unwrap();
@@ -833,6 +836,7 @@ async fn malformed_ocr_is_archived_before_validation_and_obeys_owner_and_deletio
         .unwrap();
     let envelope: serde_json::Value =
         serde_json::from_str(original["response_body"].as_str().unwrap()).unwrap();
+    assert_eq!(envelope["attempts"], 2);
     assert_eq!(envelope["raw_response_body"], body);
     assert_eq!(original["status_code"], 422);
     assert_eq!(original["content"], "An original row with <5, but not JSON");
@@ -1176,7 +1180,7 @@ async fn multipage_extraction_survives_source_relocation_and_old_path_cleanup() 
         &app,
         &token,
         &uuid::Uuid::new_v4().to_string(),
-        &super::documents::mixed_pdf(),
+        &super::documents::text_pdf(&[&["Collected 2026-08-01"], &[], &["Collected 2026-08-01"]]),
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);

@@ -13,19 +13,15 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
         "ambiguous header",
         "missing evidence",
         "wrong year",
-        "row conflict",
-        "administrative date conflict",
+        "unlisted row date",
+        "unlisted administrative date",
     ] {
         let mut pages = ReportPages::default();
         for page in 1..=4 {
             let mut evidence = pages.evidence(&cpu, source, page, false).await.unwrap();
             let has_report_collection_date = !matches!(
                 scenario,
-                "missing evidence"
-                    | "wrong year"
-                    | "row conflict"
-                    | "administrative date conflict"
-                    | "ambiguous header"
+                "missing evidence" | "wrong year" | "ambiguous header"
             );
             assert_eq!(
                 evidence.report_collection_date.is_some(),
@@ -47,21 +43,24 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
             let second = json!({"date":"2024-11-28", "printed":"11/28/2024", "quote":"Collected 11/28/2024"});
             let dates = match (page, scenario) {
                 (1, "ambiguous header") => json!([first, second]),
-                (1, _) => json!([first, first]),
+                (1, _) => json!(vec![&first; 10]),
                 (3, "page override") => json!([second]),
                 (3, "ambiguous") => json!([first, second]),
                 _ => json!([]),
             };
-            let row = json!({"raw_name":"示例","raw_lab_code":null,"raw_result":"7","raw_unit":null,"reference_range":null,"report_flag":null,"sampled_at":null,"date_printed":null,"section_heading":null,"notes":null,"quote":"示例 7","metric_id":null,"new_item":null,"review_note":null});
+            let row = json!({"raw_name":"示例","raw_lab_code":null,"raw_result":"7","raw_unit":null,"reference_range":null,"report_flag":null,"sampled_at":null,"section_heading":null,"notes":null,"quote":"示例 7","metric_id":null,"new_item":null,"review_note":null});
             let mut rows = vec![row.clone()];
             if page == 1 {
                 let mut dated = row;
-                dated["sampled_at"] = json!("2024-11-28");
-                dated["date_printed"] = json!("11/28/2024");
-                if scenario == "administrative date conflict" {
+                dated["sampled_at"] = first["date"].clone();
+                if scenario == "unlisted administrative date" {
                     dated["raw_name"] = json!("Collection Date");
                 }
-                if matches!(scenario, "row conflict" | "administrative date conflict") {
+                if matches!(
+                    scenario,
+                    "unlisted row date" | "unlisted administrative date" | "ambiguous header"
+                ) {
+                    dated["sampled_at"] = second["date"].clone();
                     dated["quote"] = json!("示例 7 11/28/2024");
                 }
                 rows.push(dated);
@@ -81,21 +80,23 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 (3, "ambiguous") | (_, "missing evidence" | "wrong year" | "ambiguous header") => {
                     None
                 }
-                (2..=4, "row conflict" | "administrative date conflict") => None,
                 _ => Some("2024-11-27"),
             };
             assert_eq!(output.observations[0].sampled_at.as_deref(), expected);
             assert_eq!(output.diagnostics.is_empty(), expected.is_some());
             if page == 1 {
-                let second_date = if matches!(scenario, "row conflict" | "ambiguous header") {
+                let second_date = if scenario == "ambiguous header" {
                     Some("2024-11-28")
                 } else {
                     expected
                 };
-                if scenario == "administrative date conflict" {
+                if scenario == "unlisted administrative date" {
                     assert_eq!(output.observations.len(), 1);
                 } else {
                     assert_eq!(output.observations[1].sampled_at.as_deref(), second_date);
+                }
+                if scenario == "continuation" {
+                    assert_eq!(status, "extracted");
                 }
                 if has_report_collection_date {
                     assert_eq!(
@@ -104,11 +105,13 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                     );
                 }
                 if matches!(scenario, "missing evidence" | "wrong year") {
-                    assert!(
+                    assert_eq!(
                         output
                             .warnings
                             .iter()
-                            .any(|w| w == "A collection date lacks printed evidence.")
+                            .filter(|w| *w == "A collection date lacks printed evidence.")
+                            .count(),
+                        1
                     );
                 }
             }

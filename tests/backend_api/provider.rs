@@ -15,7 +15,7 @@ pub fn model_row(item: &Value) -> Value {
         "raw_name":item["raw_name"], "raw_lab_code":item["raw_lab_code"],
         "raw_result":item["raw_result"], "raw_unit":item["raw_unit"],
         "reference_range":item["reference_range"], "report_flag":item["report_flag"],
-        "sampled_at":item["sampled_at"], "date_printed":item["sampled_at"],
+        "sampled_at":item["sampled_at"],
         "section_heading":item["ocr_section_heading"], "notes":item["notes"], "quote":quote,
         "metric_id":item["ocr_metric_candidate"], "new_item":new_item, "review_note":item["ocr_mapping_note"]
     })
@@ -25,6 +25,13 @@ pub fn completion(page: Value) -> Value {
     let items = page["observations"].as_array().unwrap();
     let rows: Vec<_> = items.iter().map(model_row).collect();
     let mut model = super::ocr::v23_page(json!(rows));
+    model["collection_dates"] = json!(
+        items
+            .iter()
+            .filter_map(|row| row["sampled_at"].as_str())
+            .map(|date| json!({"date":date,"printed":date,"quote":date}))
+            .collect::<Vec<_>>()
+    );
     model["page"] = page["page"]
         .as_i64()
         .or_else(|| {
@@ -87,7 +94,6 @@ pub async fn mock() -> (String, tokio::task::JoinHandle<()>) {
             // The image fixture has a collection date in the panel header.
             row["quote"] = item["source"]["quote"].clone();
             row["sampled_at"] = Value::Null;
-            row["date_printed"] = Value::Null;
             page["collection_dates"] = json!([{"date":"2026-08-01","printed":"08/01/2026","quote":"Collected 08/01/2026"}]);
         }
         page["page"] = evidence["page"].clone();

@@ -333,11 +333,10 @@ fn subcounts_are_checked_against_their_own_sample_and_panel() {
             .map(|item| super::provider::model_row(&json!(item)))
             .collect::<Vec<_>>()
     ));
-    // WBC inherits the printed panel date. The subcount has its own row date.
-    input["observations"][0]["sampled_at"] = Value::Null;
-    input["observations"][0]["date_printed"] = Value::Null;
-    input["collection_dates"] =
-        json!([{"date":"2018-10-20","printed":"2018-10-20","quote":"Collected 2018-10-20"}]);
+    input["collection_dates"] = json!(
+        ["2018-10-20", "2018-10-21", "2019-10-26"]
+            .map(|date| json!({"date":date,"printed":date,"quote":format!("Collected {date}")}))
+    );
     let (status, data) = decode_v23(&input, &ocr::MetricCatalog::default());
     assert_eq!(status, 200);
     let actual = data["observations"].as_array().unwrap();
@@ -543,7 +542,7 @@ fn invalid_optional_issuer_keeps_valid_rows_and_original_provider_text() {
 pub(super) fn v23_row() -> Value {
     json!({"raw_name":"Synthetic analyte","raw_lab_code":null,"raw_result":"Negative",
         "raw_unit":"mg/dL","reference_range":null,"report_flag":null,"sampled_at":null,
-        "date_printed":null,"section_heading":null,"notes":null,"quote":"Synthetic analyte Negative mg/dL",
+        "section_heading":null,"notes":null,"quote":"Synthetic analyte Negative mg/dL",
         "metric_id":null,"new_item":null,"review_note":null})
 }
 
@@ -631,7 +630,6 @@ fn v23_requires_printed_date_and_positive_identity_and_unit_evidence() {
         });
     let mut row = v23_row();
     row["sampled_at"] = json!("2024-05-06");
-    row["date_printed"] = json!("May 6");
     row["raw_result"] = json!("42");
     for (name, id, accepted) in [
         ("Synthetic analyte", "unknown", false),
@@ -765,7 +763,6 @@ fn v23_recovers_only_arrays_of_objects_and_marks_proposal_conflicts_for_review()
 #[test]
 fn v23_panel_date_requires_matching_printed_evidence_and_iso_date() {
     let mut row = v23_row();
-    row["date_printed"] = json!("05/06/24");
     let mut input = v23_page(json!([]));
     input["collection_dates"] =
         json!([{"date":"2024-05-06","printed":"05/06/24 07:00","quote":"Panel collection"}]);
@@ -782,5 +779,138 @@ fn v23_panel_date_requires_matching_printed_evidence_and_iso_date() {
             result["warnings"].as_array().unwrap().is_empty(),
             date == "2024-05-06"
         );
+    }
+}
+
+#[test]
+fn multiple_collection_dates_require_the_rows_own_printed_date() {
+    let mut dated = v23_row();
+    dated["sampled_at"] = json!("2024-05-02");
+    let mut quoted = dated.clone();
+    quoted["quote"] = json!("Synthetic analyte Negative on May 2, 2024");
+    for count in [2, 9] {
+        let mut input = v23_page(json!([quoted, v23_row()]));
+        input["collection_dates"] = json!(
+            (1..=count)
+                .map(|day| json!({
+                    "date":format!("2024-05-{day:02}"), "printed":format!("May {day}, 2024"),
+                    "quote":format!("Collected May {day}, 2024"),
+                }))
+                .collect::<Vec<_>>()
+        );
+        let (status, page) = decode_v23(&input, &ocr::MetricCatalog::default());
+        assert_eq!(status, 200);
+        assert_eq!(page["warnings"].as_array().unwrap().len(), 1);
+        assert_eq!(page["observations"][0]["sampled_at"], "2024-05-02");
+        assert_eq!(page["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(page["diagnostics"][0]["item_index"], 2);
+
+        input["observations"] = json!([dated]);
+        let (_, page) = decode_v23(&input, &ocr::MetricCatalog::default());
+        assert!(page["observations"][0]["sampled_at"].is_null());
+        assert_eq!(
+            page["warnings"][1],
+            "Row 1 collection date lacks valid printed evidence."
+        );
+        assert_eq!(page["diagnostics"][0]["field"], "collection_date");
+    }
+}
+
+#[test]
+fn numeric_result_splits_only_a_matching_unit_or_quoted_annotation() {
+    for (result, unit, notes, expected, expected_notes) in [
+        (
+            "402 mcg/dL (calc)",
+            Some("mcg/dL"),
+            Some("footnote"),
+            "402",
+            Some("footnote\n(calc)"),
+        ),
+        ("43 ng/mL", Some(" ng/mL "), None, "43", None),
+        (
+            "30 % (calc)",
+            Some("%"),
+            Some("(calc)"),
+            "30",
+            Some("(calc)"),
+        ),
+        ("1.8 (calc)", None, None, "1.8", Some("(calc)")),
+        ("≤ 0.10 mg/L", Some("mg/L"), None, "≤ 0.10", None),
+        ("Negative", None, None, "Negative", None),
+        ("10-20", None, None, "10-20", None),
+        ("1:40", None, None, "1:40", None),
+        ("43 ng/mL", Some("mg/mL"), None, "43 ng/mL", None),
+        (
+            "43 ng/mL (other)",
+            Some("ng/mL"),
+            None,
+            "43 ng/mL (other)",
+            None,
+        ),
+    ] {
+        let mut row = v23_row();
+        row["raw_result"] = json!(result);
+        row["raw_unit"] = json!(unit);
+        row["notes"] = json!(notes);
+        row["quote"] = json!(format!(
+            "Synthetic analyte {}",
+            result.trim_end_matches(" (other)")
+        ));
+        let (_, page) = decode_v23(&v23_page(json!([row])), &ocr::MetricCatalog::default());
+        let item = &page["observations"][0];
+        assert_eq!(item["raw_result"], expected, "{result}");
+        assert_eq!(item["notes"].as_str(), expected_notes, "{result}");
+        assert_eq!(item["source"]["quote"], row["quote"]);
+        assert_eq!(item["raw_unit"], row["raw_unit"]);
+    }
+}
+
+#[test]
+fn printed_loinc_agreement_accepts_only_compatible_candidates() {
+    let mut catalog = ocr::MetricCatalog::default();
+    catalog
+        .metrics
+        .push(longlivehealth::laboratory::LlhBloodTestItem {
+            metric_id: "custom:fixture".into(),
+            name: "Account assay".into(),
+            standard_unit: "U/L".into(),
+        });
+    catalog
+        .loinc_codes
+        .entry("custom:fixture".into())
+        .or_default()
+        .insert("1234-5".into());
+    for (name, id, unit, accepted) in [
+        ("AST (SGOT) (1920-8)", "ast", "U/L", true),
+        ("AST (SGOT) (1920-8)", "alt", "U/L", false),
+        ("AST (SGOT) (1920-8)", "ast", "mg/dL", false),
+        (
+            "Vitamin D, 25-OH (49054-0)",
+            "vitamin_d_25_oh_total",
+            "ng/mL",
+            false,
+        ),
+        ("Other label (1234-5)", "custom:fixture", "U/L", true),
+    ] {
+        let mut row = v23_row();
+        row["raw_name"] = json!(name);
+        row["metric_id"] = json!(id);
+        row["raw_unit"] = json!(unit);
+        row["raw_result"] = json!("4");
+        let (_, page) = decode_v23(&v23_page(json!([row])), &catalog);
+        let item = &page["observations"][0];
+        assert_eq!(
+            item["ocr_metric_candidate"].as_str(),
+            accepted.then_some(id),
+            "{name}"
+        );
+        assert_eq!(item["ocr_mapping_note"].is_null(), accepted);
+        if name.contains("49054-0") {
+            assert_eq!(
+                item["ocr_mapping_note"],
+                "The printed test name and LOINC code identify different measurements."
+            );
+        }
+        assert!(item["metric_id"].is_null());
     }
 }

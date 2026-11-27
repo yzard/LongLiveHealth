@@ -113,7 +113,9 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
                 );
                 assert!(evidence.get("report_collection_date").is_none());
                 assert!(evidence.get("browse_metric_index").is_none());
-                received.lock().unwrap().push(page);
+                let mut requests = received.lock().unwrap();
+                let first = !requests.iter().any(|(number, _)| *number == page);
+                requests.push((page, req["messages"].clone()));
                 let row = super::ocr::v23_row();
                 let mut admin = row.clone();
                 admin["raw_name"] = json!("Patient Name");
@@ -134,7 +136,18 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
                 let mut body = super::ocr::model_reply(&reply);
                 body["model"] = json!("synthetic-provider");
                 body["usage"] = json!({"completion_tokens":37});
-                axum::Json(body)
+                if (page == 3 && first) || page >= 4 {
+                    body["choices"][0]["message"]["content"] = json!("rejected page");
+                }
+                if page == 5 {
+                    body["choices"][0]["finish_reason"] = json!("length");
+                }
+                let status = if page == 6 {
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    axum::http::StatusCode::OK
+                };
+                (status, axum::Json(body))
             }
         }),
     );
@@ -158,6 +171,9 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
             &["Collected 2024-05-06"],
             &["Results"],
             &["Collected 2024-05-07"],
+            &["Invalid envelope"],
+            &["Truncated reply"],
+            &["Provider error"],
         ]),
     )
     .unwrap();
@@ -170,9 +186,25 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
         .await
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(*copies.lock().unwrap(), vec![1, 2, 3]);
+    let requests = copies.lock().unwrap();
+    assert_eq!(
+        requests.iter().map(|(page, _)| *page).collect::<Vec<_>>(),
+        [1, 2, 3, 3, 4, 4, 5, 6]
+    );
+    for index in [2, 4] {
+        let (page, first) = &requests[index];
+        let retry = requests[index + 1].1.as_array().unwrap();
+        assert_eq!(&retry[..2], first.as_array().unwrap());
+        assert_eq!(
+            retry[2..],
+            [
+                json!({"role":"assistant","content":"rejected page"}),
+                json!({"role":"user","content":format!("That reply is not a valid page object for the schema. Reply with the complete page object only, starting with {{\"schema_version\":\"laboratory-page-v23\",\"page\":{page}.")}),
+            ]
+        );
+    }
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(stdout.lines().count(), 3);
+    assert_eq!(stdout.lines().count(), 6);
     for (index, line) in stdout.lines().enumerate() {
         let page = index + 1;
         let record: Value = serde_json::from_str(line).unwrap();
@@ -182,6 +214,22 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
         assert_eq!(response["content"], raw["choices"][0]["message"]["content"]);
         assert_eq!(raw["usage"]["completion_tokens"], 37);
         assert_eq!(record["page"], page);
+        assert_eq!(
+            response["attempts"],
+            if matches!(page, 3 | 4) { 2 } else { 1 }
+        );
+        if page >= 4 {
+            assert_eq!(record["status"], "failed");
+            assert_eq!(
+                response["error"]["code"],
+                if page == 6 {
+                    "inference_service_failed"
+                } else {
+                    "invalid_structured_output"
+                }
+            );
+            continue;
+        }
         assert_eq!(
             record["report_collection_date"]["date"].as_str(),
             (page == 1).then_some("2024-05-06")
