@@ -838,3 +838,108 @@ The mobile contract tests stay unchanged. The payload shape does not change: `da
 | completion tokens | ≈ 5–10 % below Iteration 1 | ≈ Iteration 1 | ≈ Iteration 1 |
 
 - Then run all 10 reports (phase C) and the Chinese gate (§3.7). In `interim.sh`, keep `candidate_accuracy` and `needs_review_rate` in the printed output (they are §4 criteria). Report `attempts = 2` pages separately. A retry that recovers a page counts as no invalid page, but every retry must be listed.
+
+## 8. Iteration 2 live results and Iteration 3
+
+### 8.1 Iteration 2 live run (run-1, all 10 reports)
+
+Binary: `73da9f2` (§7.3), the same model and settings as v22, 1 run. Scores apply the private adjudications.
+
+- v23 is equal to or better than v22 on recall, value, unit, reference range, collection date and candidate accuracy on all 10 reports. There are no invalid or failed pages and no `attempts = 2` pages. Wall time is about 2–3× faster.
+- **Flag accuracy is lower** on `2f8f73f6` (0.81 vs 1.0), `dbdce47f` (0.902 vs 0.962), `a429541f` (0.958 vs 1.0), `db8293cb` (0.947 vs 0.982) and `ec5a11ca` (0.97 vs 0.985).
+- **needs_review page rate is higher** on `dbdce47f` (0.636 vs 0.091), `28c6e703` (0.75 vs 0.5) and `eadb84d3` (0.75 vs 0.5).
+
+### 8.2 Diagnosis (row by row against GT, v22 and the PDF text layer; throwaway scripts in `/tmp`, not committed)
+
+**F1. Function Health: the model leaves `report_flag` null on whole pages where every row is "In Range" (37 rows).**
+- Rows: `2f8f73f6` p9 (12 rows) and p11 (12 rows), and `dbdce47f` p10 (13 rows). Every one of these rows prints `In Range` (`<Name> In Range · <value> <unit> <date>`), and the model's own `quote` contains it.
+- The cause is the model reply, not the schema or the decoder. On these pages the model emitted `"report_flag":null` for every row. `Row::project` copies `report_flag` without changes (`page.rs`), and the field is nullable in both v22 and v23.
+- On every other Function Health page, v23 returns `In Range` correctly. Those pages also print Above, Below or Out of Range. On a page where every result is normal, the model reads "In Range" as "no flag".
+- Prompt cause: the v23 `report_flag` line lists only abnormal markers and the single letter `N` (`↑, ↓, H, L, N, 偏高, 偏低, Above High Normal`). It does not say that a printed normal status is also a flag. v22 said "Put the exact flag in report_flag, including a single letter or all lines of a wrapped flag" and returned `In Range` on all 126 rows. Abnormal flags are correct on every page in v23.
+- `dbdce47f` p11 is the reverse case: v23 returns `In Range` on 5 rows where v22 returned null. The net result on `dbdce47f` is −13 + 5 rows.
+
+**F2. MDLand: the flag "regression" is a ground-truth inconsistency. v23 is correct.**
+- MDLand prints a high flag over two lines in the flag column: `Above High` on the result line and `Normal` on the next line (text layer, for example `a429541f` lines 117/118, 165/166 and 249/250). The flag is `Above High Normal`. The prompt's `report_flag` example uses this flag.
+- v23 returns `Above High Normal` on every such row in all six MDLand reports. v22 always returns `Above High`.
+- The GT is not consistent. On `04c9ffac`, `28c6e703` and `52921c01` it has `Above High Normal`, so v22 loses those rows. On `a429541f`, `db8293cb` and `ec5a11ca` it has `Above High`. In two of those cases the annotator attached the orphaned `Normal` line to the next row:
+
+| Report | Page | Row | GT flag | Printed | Correct GT |
+|---|---|---|---|---|---|
+| `a429541f` | 2 | THYROXINE, FREE (FT4) (3024-7) | Above High | Above High / Normal | Above High Normal |
+| `a429541f` | 3 | Thyroxine(T4) (3026-2) | Above High | Above High / Normal | Above High Normal |
+| `a429541f` | 4 | LDL Cholesterol (13457-7) | Above High | Above High / Normal | Above High Normal |
+| `db8293cb` | 2 | Thyroxine(T4) (3026-2) | Above High | Above High / Normal | Above High Normal |
+| `db8293cb` | 4 | LDL Cholesterol (13457-7) | Above High | Above High / Normal | Above High Normal |
+| `db8293cb` | 4 | VLDL, CALCULATED (13458-5) | Normal | (blank; the `Normal` line belongs to LDL above) | null |
+| `ec5a11ca` | 3 | ALT (1742-6) | Above High | Above High / Normal | Above High Normal |
+| `ec5a11ca` | 3 | GGTP (2324-2) | Normal | (blank; the `Normal` line belongs to ALT above) | null |
+
+- A rescore with these 8 `report_flag` adjudications (in a `/tmp` copy, not in the private file) gives v23 flag = **1.0 on all six MDLand reports**, and v22 = 0.966 / 0.972 / 0.979 / 0.958 / 0.965 / 0.985 (`04c9ffac` / `28c6e703` / `52921c01` / `a429541f` / `db8293cb` / `ec5a11ca`). No code change is needed. Add the 8 entries to `reports/adjudications.json`, with the text-layer lines as evidence.
+- Do not add `Normal` alone as a prompt example. On MDLand, a bare `Normal` line is always the second line of a wrapped flag, and the reference column also prints `Normal (non-diabetic)`.
+
+**G1. `dbdce47f`: a page-level warning on pages that print two draw dates (6 of 7 review pages).**
+- Pages 1–3 and 6–9 print rows from two draws (`Jul 30, 2026` and `Nov 3, 2026`). Every row prints its own date. The model lists both dates once in `collection_dates`, and every row has a validated `sampled_at`. `diagnostics` is empty on all of these pages, and the date score is 1.0.
+- `page_collection_date` (`page.rs`) still adds "This page has more than one collection date; rows without their own date need review." whenever there are 2–8 distinct dates, even if no row is missing a date. `accept` then marks the page `needs_review` because `warnings` is not empty.
+- The warning is redundant. When the page has several dates, `page_collection_date` returns `None`, so `can_fill = false`, and `observation_issues` already adds a `collection_date`/`missing` diagnostic for each row without its own date. That diagnostic also sets `needs_review`.
+- v22 had no review pages here, because it did not validate a page date list.
+- After the fix, only p1 remains in review. It has a model warning about a text-layer conflict, so the rate is 1/11 = 0.091 (= v22).
+
+**G2. `28c6e703` p1: the eGFR review is correct. It is not noise.**
+- The rows are `eGFR (33914-3)` and `eGFR (Afr. Amer.) (48643-1)`, unit mL/min/1.73m2. The model proposes `egfr_creatinine_unspecified`. The name is not an approved alias, and neither code maps to that ID, so `apply_proposal` keeps the row in review.
+- v22 accepted `egfr_creatinine_unspecified` without a note. The GT links these rows to a `clinical:` item and a `custom:` item, not to `egfr_creatinine_unspecified`. The scorer counts candidate accuracy only for built-in GT IDs, so v22's wrong link is not visible in the score.
+- AGENTS.md requires compatible LOINC information for identity, and these codes are population-specific. The review is correct. Do not change it.
+
+**G3. `eadb84d3` p4: the TNP review is correct. It is not noise.**
+- The row is `THYROGLOBULIN (3013-0)` with result `TNP`. The model follows the prompt ("No measurement was performed."), and that note puts the page in review. `reports.rs` also classifies TNP as a `test_not_performed` review issue.
+- v22 proposed `thyroglobulin` for a result that does not exist. The user did not submit the row, so it is not in GT.
+- Do not change it.
+
+**Other needs_review pages:** the review pages on the other 7 reports are the same as or fewer than v22. Each one is caused by a server identity check, such as the MONOS/POLYS code conflict, urine strip units, eGFR population, or the subcount check. None comes from a decoder warning. No change.
+
+### 8.3 Iteration 3 changes (on top of `73da9f2`)
+
+Goals: Function Health flags = v22, no needs_review noise from correctly dated two-draw pages, and no change to any other metric or to speed. `schema_version` stays `"laboratory-page-v23"`. The schema does not change: `report_flag` is already `string | null`, and making it required non-null would force invented flags.
+
+#### 8.3.1 Prompt (`src/backend_api/prompts/laboratory.txt`): one line (fixes F1)
+
+Replace the `report_flag` line with:
+
+`- report_flag: the printed flag or status for this row exactly as printed, also when it states a normal result, with all lines of a wrapped flag (↑, ↓, H, L, N, 偏高, 偏低, In Range, Above High Normal), else null. Never take it from the reference column.`
+
+- This adds about 20 prompt tokens. Output grows only by the flags the report prints, about 3 tokens per row on Function Health pages, as in v22.
+- "Never take it from the reference column" protects against MDLand `Normal (non-diabetic)` and Chinese `正常` reference text.
+- Rejected: a decoder backstop that copies a status word from `quote` when `report_flag` is null. On MDLand, the quote or the next line can contain `Normal` that belongs to a reference or to another row (see F2), so the backstop would create flags that are not printed for that row.
+
+#### 8.3.2 Decoder (`src/backend_api/ocr/page.rs` `page_collection_date`): remove one warning (fixes G1)
+
+- Replace the `2..=8 => warnings.push(...)` arm with `2..=8 => {}`.
+- The function still returns `None` for 2–8 dates, so no page fill takes place. Rows without their own validated date still get the `collection_date`/`missing` diagnostic, and the page still goes to review.
+- Keep the `> 8` warning. That case is rare, and those dates are not validated one by one.
+- No change in `validation_issues`, because it already uses the same `can_fill`.
+
+#### 8.3.3 Ground truth (private, not in the repo)
+
+Add the 8 `report_flag` adjudications in the F2 table to `/home/zyin/llh_refactor/ocr_eval/reports/adjudications.json`, with the text-layer lines as evidence. Then rescore v22 and v23 with `interim2.sh`.
+
+#### 8.3.4 Tests to update together
+
+- `tests/backend_api/worker_dates.rs`:
+  - For the `ambiguous` (p3) and `ambiguous header` (p1) scenarios, keep `status == "needs_review"`. Replace the warning assertion with "a `collection_date` diagnostic exists for row 1, and no warning contains `more than one collection date`".
+  - Add a scenario with two accepted collection dates where every row quotes its own date. Expected: each row keeps its date, `diagnostics` is empty, there is no warning, and the status is `extracted`.
+- `tests/backend_api/ocr.rs`: a row with `"report_flag":"In Range"` decodes to `report_flag = "In Range"`. This guards the projection, which the model fix depends on.
+- The mobile contract and the payload shape do not change.
+
+### 8.4 Expected Iteration 3 result and evaluation
+
+| Report | Flag (v22 → v23 iter 2 → expected) | needs_review (v22 → v23 iter 2 → expected) |
+|---|---|---|
+| `2f8f73f6` | 1.0 → 0.81 → 1.0 | 0.182 → 0.0 → 0.0 |
+| `dbdce47f` | 0.962 → 0.902 → 1.0 | 0.091 → 0.636 → 0.091 |
+| MDLand ×6 (with the F2 adjudications) | 0.958–0.985 → 1.0 → 1.0 | unchanged |
+| `28c6e703` | 0.972 → 1.0 → 1.0 | 0.5 → 0.75 → 0.75 (G2, correct review) |
+| `eadb84d3` | 1.0 → 1.0 → 1.0 | 0.5 → 0.75 → 0.75 (G3, correct review) |
+
+- The other fields are not affected. The prompt edit changes only the flag line, and the decoder edit changes only one warning. Completion tokens increase by less than 1 % on Function Health and do not change elsewhere.
+- Re-run only the two Function Health reports (`2f8f73f6`, `dbdce47f`; 22 pages) with 2 runs. Check that `In Range` is returned on all pages, including the all-normal pages p9/p11 and p10, and that no MDLand-style `Normal` appears on a row with no printed flag.
+- Then run one full pass over all 10 reports and the Chinese gate (§3.7), and check that the flag score is 1.0 and nothing else changes.
+- For §4, report needs_review in two parts: pages whose only reasons are G2/G3-type server identity or TNP reviews, and all other review pages. The `28c6e703` and `eadb84d3` increases come from correct reviews that v22 did not make, so they do not block the cutover.
