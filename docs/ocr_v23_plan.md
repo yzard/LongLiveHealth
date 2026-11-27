@@ -704,3 +704,137 @@ The mobile contract tests stay unchanged.
 | median s/page | ≈ 70–75 s, if compact output is obeyed (lower) | ~12 ms per decode token |
 
 If the run on this report passes, run the full 10-report evaluation (§3.5 phases A–C) and the Chinese synthetic gate. Iteration 1 changes the Chinese-relevant rules only by moving them, and the gate checks that no Chinese label regressed.
+
+## 7. Iteration 1 live results and Iteration 2
+
+### 7.1 Iteration 1 live run (interim)
+
+Binary: Iteration-1 code (`5e6d9a3`), same model and settings as v22, 2 runs each. The prompt and schema are byte-identical to `cec0685`. The decoder differs only by the slimming commits (§7.4 note). Scores apply the private adjudications. Four reports have finished (`04c9ffac`, `28c6e703`, `52921c01` MDLand; `2f8f73f6` Function Health). The other six are still running.
+
+| Report | v23 vs v22 |
+|---|---|
+| `04c9ffac` (4 p) | ≥ on every field. Flag 1.0 vs 0.966. Reference range 1.0 vs 0.948 (A1). |
+| `28c6e703` (4 p) | Fields ≥. **Candidate accuracy 0.857 vs 0.946.** needs_review 3/4 vs 2/4 pages. |
+| `52921c01` (3 p) | Fields ≥. **Candidate accuracy 0.979 vs 1.0.** needs_review 3/3 vs 2/3 pages. |
+| `2f8f73f6` (11 p, 126 GT) | **r1: 1 invalid page, recall 0.921, value 0.862. r2: value 0.968.** v22 is 1.0 on everything. needs_review r2 7/11 vs 2/11 pages. |
+
+The default `interim.sh` output strips `candidate_accuracy` and `needs_review_rate`, so the candidate regressions are not visible there. §4 rule 1 includes candidate accuracy, so these regressions also block the cutover.
+
+Speed. Completion tokens are −30 to −40 % on every report (for example, `2f8f73f6`: 16.6–18.4 k vs 26.2 k; `28c6e703`: 10.6 k vs 17.9 k). Decode speed is about 11.5 ms/token in both versions. `04c9ffac` v23 shows a longer median elapsed time (117–134 s vs 77–80 s). That is not v23: the server timings (`prompt_ms + predicted_ms`) are about 30–70 s per page, and the remaining 60–100 s per page was spent outside the model call, most likely waiting in the shared GPU queue (the run was at 00:13–00:30). Compare server timings, not wall time, when the GPU is shared.
+
+### 7.2 Diagnosis (row by row against GT and v22; throwaway scripts in `/tmp`, not committed)
+
+**E1. The invalid page (`2f8f73f6` r1 p10): the decoder rejects a duplicated `collection_dates` list.**
+- The reply is complete, well-formed JSON with `finish_reason=stop` (1 779 tokens). The envelope and all 10 rows are valid.
+- `collection_dates` has **10 entries, one per row**. Every Function Health row prints its own draw date (`<Name> <Mon DD, YYYY> In Range · <value> <unit>`). All 10 entries have the same `date` and `printed`. Only the `quote` differs: it is the row name plus the date.
+- `Page::parse` requires `collection_dates.len() <= 8` → `None` → 422 `invalid_structured_output` → all 10 rows are lost (recall −10/126, and value accuracy is also lower because the scorer counts lost rows).
+- The problem is systematic, not one bad sample. In r1, 6 of 11 pages have **exactly 8** identical entries. The model fills the list up to the schema's `maxItems: 8` hint. Page 10 went past the hint.
+- Cause: the prompt says "each specimen collection date printed on this page". It does not say "each distinct date once", so a page with a date on every row produces one entry per row.
+
+**E2. Value errors: the unit or the calculation annotation is copied into `raw_result`.** Every value difference on `2f8f73f6` belongs to one of two classes. All other fields match (unit, range, flag and date are 1.0):
+
+| Class | r1 | r2 | Example shape (GT → v23) |
+|---|---|---|---|
+| Trailing annotation `(calc)` | 6 (LDL-C, TC/HDL, non-HDL, Globulin, A/G ratio, Iron % Sat) | 3 (Globulin, A/G ratio, Iron % Sat) | `115` → `115 (calc)` |
+| Unit and annotation | 1 (Iron Binding Capacity) | 1 | `402` → `402 mcg/dL (calc)` |
+| Unit only (page 9 only) | 8 (Mg RBC, Vitamin D, Zinc, MMA, 4 × omega fatty acids) | 0 | `43` → `43 ng/mL` |
+
+- In every case `raw_unit` is also correct, so the unit is duplicated, not misread. The `quote` is correct.
+- Function Health prints the value, unit and annotation in one cell (`· 402 mcg/dL (calc)`).
+- v22 got all of these right in both runs. Its prompt said: "separate any unit, calculation annotation, and flag. Put calculation annotations in notes". v22 rows have `notes` = `calc` / `Calculation annotation: (calc)`. The v23 prompt kept "No unit and no flag" but dropped the annotation rule. Page 9 shows that the "No unit" sentence alone is not reliable: the same page was correct in r2 and wrong in r1.
+
+**E3. Candidate accuracy: the server identity gate rejects correct model proposals that have a matching printed LOINC.**
+- Rows: `28c6e703` Cholesterol (2093-3), LDL Cholesterol, Calc. (13457-7), AST (SGOT) (1920-8), ALT (SGPT) (1742-6), Urea Nitrogen (3094-0), Nitrites (50558-6); `52921c01` THYROXINE, FREE (FT4) (3024-7). Each one fails in both runs.
+- In every case the model proposed the correct `metric_id` (`total_cholesterol`, `ldl_cholesterol`, `ast`, `alt`, `bun`, `urine_nitrite`, `free_t4`). `apply_proposal` then replaced the candidate with "Review the proposed item against the source." That note also makes the page `needs_review`, which explains the higher needs_review rate on these two reports.
+- Why: `apply_proposal` accepts a model ID only if `resolved_metric` infers it or `name_identifies_target` passes. For a coded name, `infer_metric` requires the label to be an approved alias of the coded metric. `AST (SGOT)`, `Urea Nitrogen`, `THYROXINE, FREE (FT4)`, `LDL Cholesterol, Calc.` and `Cholesterol` (as the total) are not exact aliases. The LOINC clause of `name_identifies_target` requires the label to equal the LOINC long common name, which never happens for these labels. Every code except 50558-6 maps to the proposed ID in the curated `LOINC_METRICS`, and also appears in the catalog entry's LOINC list that the model was shown.
+- Plan §2.4 specified "`name_identifies_target` **or** … **or a LOINC match**". The LOINC-match branch was never implemented. v22 accepted the model candidate after the unit check alone, which is why it scored higher.
+- Unchanged and correct in both versions: Vitamin D, 25-OH (49054-0). Its printed code is D2 and its name is total, so review is correct per AGENTS.md. Ketones (50557-8) stays in review because the quantitative unit is incompatible. These two rows are misses in v22 as well.
+
+**E4. Row-date warnings (needs_review noise; no date loss).**
+- On `2f8f73f6`, `date_printed` was invalid on 2/11 pages in r1 and 7/11 in r2. On some pages it was null while `sampled_at` was set. On others it was ISO (`2026-…`) and not the printed text, so it was not in `quote`. `date_supported` cleared `sampled_at` and added "Row N collection date lacks valid printed evidence." for every row. The page fill then restored the same date from the single accepted page collection date. The date score is 1.0, but the page is marked for review.
+- `date_printed` costs about 8–10 tokens per row and is used only for this check. The accepted `collection_dates` already carry text-layer-validated printed evidence for the same dates.
+
+**Not regressions:** units, reference ranges, flags and dates are ≥ v22 on all four reports. Extras are equal. The wrong-candidate count is equal (1 on `2f8f73f6`, same row in both versions).
+
+### 7.3 Iteration 2 changes (on top of `ocr-v23-cutover`)
+
+Goals: no invalid page from a valid reply, value = v22, candidate accuracy ≥ v22, no needs_review noise, and no slowdown. `schema_version` stays `"laboratory-page-v23"`.
+
+#### 7.3.1 Prompt (`src/backend_api/prompts/laboratory.txt`): three sentence edits
+
+1. FIELDS, `raw_result` (fixes E2). Replace the line with:
+   `- raw_result: the printed result with its comparator, qualifier or range (">1000.0", "<0.1", "Negative", "阴性", "1+"), without unit, flag or annotation. When a cell prints "402 mcg/dL (calc)", raw_result is "402", raw_unit is "mcg/dL" and notes is "(calc)".`
+2. FIELDS, `notes`: `- notes: a printed calculation annotation such as (calc), or a footnote, for this row only, else null.`
+3. DATES (fixes E1 and E4). Replace both bullets with:
+   `- collection_dates: each distinct specimen collection date printed on this page, in a header, a panel heading or a row (采样/采集/抽血/送检时间, Collected, Collection Date, Date Collected), listed once as {"date":"YYYY-MM-DD","printed": the date exactly as printed,"quote": the label and the date}, even when many rows print it. Do not list received, reported, reviewed, printed or birth dates.`
+   `- sampled_at: the date from collection_dates that the row itself or its panel heading prints, else null; the server then applies the page or report collection date. Convert 2023年11月28日, 2023/11/28, 11/28/2023 and Nov 28, 2023 to 2023-11-28. Ignore the time. If the day or month is unclear, use null and add a warning.`
+
+The net prompt length is about the same: +1 example sentence, −`date_printed`.
+
+#### 7.3.2 Schema (`src/backend_api/prompts/laboratory.schema.json`)
+
+- Remove `date_printed` from row `properties` and `required` (13 keys per row). This saves about 100 tokens on a 12-row page.
+- Keep `collection_dates.maxItems: 8`. It is now consistent with "listed once".
+
+#### 7.3.3 Decoder (`src/backend_api/ocr/page.rs`)
+
+1. **Collection dates are deduplicated, and too many dates never fail the page (E1).** Move the cap out of `Page::parse`. In `accepted_dates`, keep the first accepted entry for each distinct `date`. Validity (`supported`) stays per entry, and the warning "A collection date lacks printed evidence." is added once per page, not once per entry. If more than 8 distinct dates remain, drop them all and add one warning. The page then gets no fill, and the rows keep their own validated dates. `Page::parse` keeps the 422 checks for `schema_version`, `page`, row count and warnings.
+2. **Row date guard without `date_printed` (E4).** Remove the field from `Row`. `date_supported(sampled_at, quote, dates)`:
+   - `None` → ok;
+   - `Some(d)` → `iso_date(d)`, and there is an accepted entry `e` with `e.date == d`, and either the page has exactly one distinct accepted date or `contains_quote(quote, &e.printed)`.
+
+   This is the same evidence standard as before: the printed date is checked against the text layer per entry, and on a page with two dates the row must quote its own date. A row with a date the page never printed is still cleared and warned. Update `Page::diagnostics` to use the same guard.
+3. **Numeric result suffix split (E2, deterministic backstop for the prompt).** In `Row::project`, before `validate`, split `raw_result` = `N R`, where `N` is a leading `^(<=|>=|<|>|≤|≥)?\s*\d+(\.\d+)?` and `R` is the non-empty rest. Apply the split only if `R` consists of, in this order:
+   - an optional token equal to the trimmed `raw_unit`;
+   - an optional final `(…)` of at most 32 bytes that occurs in `quote`.
+
+   Then `raw_result = N`. The annotation is appended to `notes` if it is not already there. Results that are words, ranges (`10-20`), titers (`1:40`) or anything else are untouched, because `R` must be exactly the unit and/or the annotation. The original text remains in `source.quote`. About 20 lines.
+4. **Printed LOINC agreement accepts the model ID (E3).** In `apply_proposal`, add a third identity clause next to `inferred.is_some() || name_identifies_target(…)`: `printed_code_identifies(item, id, catalog)` = the code from `split_test_code(raw_name)` maps to `id` via `laboratory::loinc_metric` or `catalog.loinc_codes[id]` (account LOINC links), and `!incompatible_lab_code(code, id)` (make it `pub(crate)`). The function returns early on `test_code_conflicts` and keeps `known_ocr_metric` and `association_units_compatible`. A row whose name contradicts its code still goes to review. This is the "compatible LOINC information" rule in AGENTS.md: the model proposal, the printed code and the curated code table must all agree. About 8 lines.
+   - Not fixed by this: Nitrites (50558-6), whose code is not in `LOINC_METRICS`. Adding `("50558-6", "urine_nitrite")`, after checking the other MDLand urine test-strip codes, is a shared data change for Browse and clinical imports. It is follow-up F4, out of scope here. With E3 fixed, `28c6e703` is 53/56 in both versions.
+
+#### 7.3.4 One recovery attempt for an invalid page (`src/backend_api/ocr.rs` `extract`)
+
+Cheap and deterministic. After `decode`, if `error == InvalidStructuredOutput` and the provider reply had `finish_reason == "stop"`:
+- Send **one** more request with the same `messages`, plus `{"role":"assistant","content":<the rejected content>}` and `{"role":"user","content":"That reply is not a valid page object for the schema. Reply with the complete page object only, starting with {\"schema_version\":\"laboratory-page-v23\",\"page\":<page>."}`.
+- Decode that reply with the same `decode`. Its result is final: success, or the same 422 as today.
+
+Rules:
+- Do not retry `finish_reason=length` (the same budget would truncate again), HTTP errors or transport errors. Those keep the current behavior.
+- The prefix (system prompt, evidence and image) is unchanged, so llama-server reuses its prompt cache. The retry costs one decode, only on a failed page. Check `timings.cache_n` in the eval.
+- Add `attempts: u8` (1 or 2) to `DecodedCompletion`. It is serialized, so the worker's stored response body and the CLI JSONL record it. Log at `warn`. A successful retry passes every normal check, so it does not by itself mark the page `needs_review`.
+- Plain temperature-0 resending is not used. With identical input it usually reproduces the same reply. The corrective turn changes the input in a fixed way.
+- About 20 lines. With 7.3.3 item 1, the observed E1 page would decode on the first attempt. The retry protects against the next unknown envelope fault, for example a stray key or a non-object envelope.
+
+#### 7.3.5 Tests to update together
+
+`tests/backend_api/ocr.rs`:
+- 10 identical collection dates (Function Health shape) → one accepted date, no 422, rows filled;
+- 9 distinct dates → page decodes, no fill, one warning;
+- a row `sampled_at` equal to the single page date, with no row text → accepted, no warning;
+- on a page with two dates, a row whose quote lacks its date → cleared and warned;
+- a row date that is not in `collection_dates` → cleared;
+- suffix split: `402 mcg/dL (calc)` with unit `mcg/dL` → `402` + notes `(calc)`; `43 ng/mL` → `43`; `30 % (calc)` → `30`; `1.8 (calc)` with a null unit → `1.8`. Untouched: `Negative`, `10-20`, `1:40`, and `43 ng/mL` with a different `raw_unit`;
+- LOINC clause: `AST (SGOT) (1920-8)` + `ast` + `U/L` → candidate; the same with `alt` → review; `Vitamin D, 25-OH (49054-0)` → conflict note; an account LOINC link accepts a custom ID;
+- the schema `required` lists equal the serde fields (now without `date_printed`).
+
+`tests/backend_api/provider.rs` or `worker.rs` (scripted provider):
+- a first reply that is invalid and a second that is valid → page extracted, `attempts = 2`, and the second request ends with the corrective user turn;
+- two invalid replies → 422 as today;
+- `finish_reason=length` → no second request.
+
+The mobile contract tests stay unchanged. The payload shape does not change: `date_printed` was never persisted.
+
+### 7.4 Evaluation of Iteration 2
+
+- Build from `ocr-v23-cutover` + §7.3. That build also contains the slimming commits since `5e6d9a3`, including the model-input change `a4b1a18`. Iteration 1 numbers are therefore not a like-for-like baseline. Re-run v23 on the same reports and reuse the v22 runs (same model).
+- First run `2f8f73f6` + `28c6e703` (15 pages, about 10 min of server time at v23 speed) with 2 runs. Expected:
+
+| Metric | `2f8f73f6` | `28c6e703` | `52921c01` |
+|---|---|---|---|
+| recall / value | 1.0 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 |
+| candidate accuracy | ≥ 0.952 | 0.946 (= v22) | 1.0 |
+| invalid pages | 0 | 0 | 0 |
+| needs_review pages | ≤ v22 | ≤ v22 | ≤ v22 |
+| completion tokens | ≈ 5–10 % below Iteration 1 | ≈ Iteration 1 | ≈ Iteration 1 |
+
+- Then run all 10 reports (phase C) and the Chinese gate (§3.7). In `interim.sh`, keep `candidate_accuracy` and `needs_review_rate` in the printed output (they are §4 criteria). Report `attempts = 2` pages separately. A retry that recovers a page counts as no invalid page, but every retry must be listed.
