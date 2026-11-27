@@ -1,6 +1,24 @@
 use longlivehealth::{ocr, provider::Completion};
 use serde_json::{Value, json};
 
+fn wrap_v22(
+    reply: Completion,
+    model: &str,
+    page: i64,
+    metrics: &[longlivehealth::laboratory::LlhBloodTestItem],
+) -> Result<Completion, longlivehealth::error::AppError> {
+    ocr::PromptVersion::V22.decode(
+        reply,
+        model,
+        page,
+        &ocr::MetricCatalog {
+            metrics: metrics.to_vec(),
+            ..Default::default()
+        },
+        None,
+    )
+}
+
 #[test]
 fn shared_inference_archives_original_and_rejects_truncation_or_untrusted_ids() {
     let mut observation = crate::observation_payload();
@@ -11,7 +29,7 @@ fn shared_inference_archives_original_and_rejects_truncation_or_untrusted_ids() 
             .to_string()
     };
     let body = reply(page.clone(), "stop");
-    let result = ocr::wrap_completion(
+    let result = wrap_v22(
         Completion {
             response_body: body.clone(),
             status_code: 200,
@@ -31,7 +49,7 @@ fn shared_inference_archives_original_and_rejects_truncation_or_untrusted_ids() 
             value["observations"][0]["metric_id"] = json!("invented-analyte");
         }
         let raw = reply(value, finish);
-        let result = ocr::wrap_completion(
+        let result = wrap_v22(
             Completion {
                 response_body: raw.clone(),
                 status_code: 200,
@@ -49,7 +67,7 @@ fn shared_inference_archives_original_and_rejects_truncation_or_untrusted_ids() 
     }
     let mut rows = page["observations"].clone();
     let raw = reply(rows.clone(), "stop");
-    let array = ocr::wrap_completion(
+    let array = wrap_v22(
         Completion {
             response_body: raw.clone(),
             status_code: 200,
@@ -66,7 +84,7 @@ fn shared_inference_archives_original_and_rejects_truncation_or_untrusted_ids() 
     assert_eq!(envelope["raw_response_body"], raw);
     assert!(envelope["report_title"].is_null());
     assert_eq!(envelope["warnings"].as_array().unwrap().len(), 1);
-    let wrong_page = ocr::wrap_completion(
+    let wrong_page = wrap_v22(
         Completion {
             response_body: reply(page, "stop"),
             status_code: 200,
@@ -114,16 +132,19 @@ fn page_preparation_is_bounded_inline_and_preserves_untrusted_text_evidence() {
         .into_iter()
         .collect(),
     };
-    let messages = ocr::prepare_messages(
-        3,
-        &bytes,
-        Some(evidence),
-        None,
-        65536,
-        40000000,
-        &input_catalog,
-    )
-    .unwrap();
+    let messages = ocr::PromptVersion::V22
+        .prepare_messages(
+            3,
+            &bytes,
+            &longlivehealth::documents::PageEvidence {
+                text_layer: Some(evidence),
+                ..longlivehealth::documents::PageEvidence::image()
+            },
+            65536,
+            40000000,
+            &input_catalog,
+        )
+        .unwrap();
     let prompt = messages[0]["content"].as_str().unwrap();
     assert!(prompt.contains("Keep printed fields unconverted"));
     assert!(prompt.contains("ocr_normalization"));
@@ -208,28 +229,28 @@ fn page_preparation_is_bounded_inline_and_preserves_untrusted_text_evidence() {
     .unwrap();
     assert!(u64::from(image.width()) * u64::from(image.height()) <= 65536);
     assert!(
-        ocr::prepare_messages(
-            1,
-            b"http://private.example/report.png",
-            None,
-            None,
-            65536,
-            40000000,
-            &ocr::MetricCatalog::default(),
-        )
-        .is_err()
+        ocr::PromptVersion::V22
+            .prepare_messages(
+                1,
+                b"http://private.example/report.png",
+                &longlivehealth::documents::PageEvidence::image(),
+                65536,
+                40000000,
+                &ocr::MetricCatalog::default(),
+            )
+            .is_err()
     );
     assert!(
-        ocr::prepare_messages(
-            1,
-            &bytes,
-            None,
-            None,
-            65536,
-            1,
-            &ocr::MetricCatalog::default()
-        )
-        .is_err()
+        ocr::PromptVersion::V22
+            .prepare_messages(
+                1,
+                &bytes,
+                &longlivehealth::documents::PageEvidence::image(),
+                65536,
+                1,
+                &ocr::MetricCatalog::default()
+            )
+            .is_err()
     );
 }
 
@@ -243,7 +264,7 @@ fn malformed_optional_model_hints_do_not_discard_the_reported_results() {
         "message":{"content":json!({"report_title":null,"source_name":null,"observations":[row],"warnings":[]}).to_string()},
         "finish_reason":"stop",
     }]}).to_string();
-    let result = ocr::wrap_completion(
+    let result = wrap_v22(
         Completion {
             response_body: raw.clone(),
             status_code: 200,
@@ -277,7 +298,7 @@ fn model_unit_proposals_are_checked_against_printed_quantities() {
             "message":{"content": json!([observation]).to_string()}, "finish_reason":"stop"
         }]})
         .to_string();
-        let result = ocr::wrap_completion(
+        let result = wrap_v22(
             Completion {
                 response_body: original.clone(),
                 status_code: 200,
@@ -336,7 +357,7 @@ fn model_candidates_cannot_override_a_conflicting_printed_measurement_scale() {
             payload
         })
         .collect();
-    let response = ocr::wrap_completion(
+    let response = wrap_v22(
         Completion {
             response_body: json!({"choices":[{
                 "message":{"content":json!({"report_title":null,"source_name":null,"observations":rows,"warnings":[]}).to_string()},
@@ -428,7 +449,7 @@ fn subcounts_are_checked_against_their_own_sample_and_panel() {
         row
     })
     .collect();
-    let response = ocr::wrap_completion(
+    let response = wrap_v22(
         Completion {
             response_body: json!({"choices":[{"message":{"content":json!(rows).to_string()},"finish_reason":"stop"}]}).to_string(),
             status_code: 200,
@@ -502,7 +523,7 @@ fn coded_cbc_percentages_keep_the_printed_label_and_resolve_to_the_percentage() 
         row.raw_unit = Some("Percent".into());
         row.metric_id = None;
         row.ocr_metric_candidate = Some(percent_id.into());
-        let response = ocr::wrap_completion(
+        let response = wrap_v22(
             Completion {
                 response_body: json!({"choices":[{
                     "message":{"content":json!([row]).to_string()},"finish_reason":"stop"
@@ -540,7 +561,7 @@ fn ocr_mapping_hints_stay_separate_from_an_assigned_metric() {
     row["raw_unit"] = json!("U/L");
     row["ocr_new_metric"] = json!({"name":"Novel activity","standard_unit":"U/L"});
     let wrap = |row: Value| {
-        let output = ocr::wrap_completion(Completion {
+        let output = wrap_v22(Completion {
             response_body: json!({"choices":[{"message":{"content":json!([row]).to_string()},"finish_reason":"stop"}]}).to_string(),
             status_code: 200,
         }, "fixture", 1, std::slice::from_ref(&owned)).unwrap();
@@ -623,7 +644,7 @@ fn invalid_optional_issuer_keeps_valid_rows_and_original_provider_text() {
     let page =
         json!({"source_name":"Apple Health","report_title":"A\nB","observations":[],"warnings":[]});
     let content = page.to_string();
-    let response = ocr::wrap_completion(
+    let response = wrap_v22(
         Completion {
             status_code: 200,
             response_body:

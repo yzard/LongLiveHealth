@@ -582,6 +582,7 @@ async fn extract_page(
         bytes,
         evidence,
         database_metrics,
+        crate::ocr::PRODUCTION,
     )
     .await?;
     let body = reply.response_body.clone();
