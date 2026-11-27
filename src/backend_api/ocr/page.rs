@@ -431,7 +431,7 @@ fn page_collection_date<'a>(
     match dates.len() {
         0 => return previous,
         1 => return dates.keys().next().map(String::as_str),
-        2..=8 => warnings.push("This page has more than one collection date; rows without their own date need review.".into()),
+        2..=8 => {}
         _ => warnings.push("This page has more than eight distinct collection dates; rows without their own date need review.".into()),
     }
     None

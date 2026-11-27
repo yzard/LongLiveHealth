@@ -574,6 +574,8 @@ fn decode_v23(page: &Value, catalog: &ocr::MetricCatalog) -> (u16, Value) {
 fn v23_isolates_rows_and_preserves_printed_payload_and_thresholds() {
     let catalog = ocr::MetricCatalog::default();
     let mut row = v23_row();
+    row["report_flag"] = json!("In Range");
+    row["quote"] = json!("Synthetic analyte In Range · Negative mg/dL");
     row["notes"] = json!("Assay note");
     let mut input = v23_page(json!([row, {}, row]));
     input["negative_thresholds"] = json!([
@@ -595,6 +597,7 @@ fn v23_isolates_rows_and_preserves_printed_payload_and_thresholds() {
             .starts_with("Row 2 could not be read")
     );
     let first = &page["observations"][0];
+    assert_eq!(first["report_flag"], "In Range");
     assert_eq!(
         first["notes"],
         "Assay note\nReported negative threshold: <0.1 mg/dL\nNegative: <0.1 mg/dL"
@@ -800,7 +803,8 @@ fn multiple_collection_dates_require_the_rows_own_printed_date() {
         );
         let (status, page) = decode_v23(&input, &ocr::MetricCatalog::default());
         assert_eq!(status, 200);
-        assert_eq!(page["warnings"].as_array().unwrap().len(), 1);
+        let page_warnings = usize::from(count > 8);
+        assert_eq!(page["warnings"].as_array().unwrap().len(), page_warnings);
         assert_eq!(page["observations"][0]["sampled_at"], "2024-05-02");
         assert_eq!(page["diagnostics"].as_array().unwrap().len(), 1);
         assert_eq!(page["diagnostics"][0]["item_index"], 2);
@@ -809,7 +813,7 @@ fn multiple_collection_dates_require_the_rows_own_printed_date() {
         let (_, page) = decode_v23(&input, &ocr::MetricCatalog::default());
         assert!(page["observations"][0]["sampled_at"].is_null());
         assert_eq!(
-            page["warnings"][1],
+            page["warnings"][page_warnings],
             "Row 1 collection date lacks valid printed evidence."
         );
         assert_eq!(page["diagnostics"][0]["field"], "collection_date");

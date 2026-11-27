@@ -11,6 +11,7 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
         "page override",
         "ambiguous",
         "ambiguous header",
+        "two dated rows",
         "missing evidence",
         "wrong year",
         "unlisted row date",
@@ -45,7 +46,7 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 (1, "ambiguous header") => json!([first, second]),
                 (1, _) => json!(vec![&first; 10]),
                 (3, "page override") => json!([second]),
-                (3, "ambiguous") => json!([first, second]),
+                (3, "ambiguous" | "two dated rows") => json!([first, second]),
                 _ => json!([]),
             };
             let row = json!({"raw_name":"示例","raw_lab_code":null,"raw_result":"7","raw_unit":null,"reference_range":null,"report_flag":null,"sampled_at":null,"section_heading":null,"notes":null,"quote":"示例 7","metric_id":null,"new_item":null,"review_note":null});
@@ -63,6 +64,13 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                     dated["sampled_at"] = second["date"].clone();
                     dated["quote"] = json!("示例 7 11/28/2024");
                 }
+                rows.push(dated);
+            } else if page == 3 && scenario == "two dated rows" {
+                rows[0]["sampled_at"] = first["date"].clone();
+                rows[0]["quote"] = json!(format!("示例 7 {printed}"));
+                let mut dated = row;
+                dated["sampled_at"] = second["date"].clone();
+                dated["quote"] = json!("示例 7 11/28/2024");
                 rows.push(dated);
             }
             let content=json!({"schema_version":ocr::PROMPT_VERSION,"page":page,"report_title":null,"source_name":null,"observations":rows,"warnings":[],"collection_dates":dates,"negative_thresholds":[]}).to_string();
@@ -119,12 +127,25 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 || (page == 1 && scenario == "ambiguous header")
             {
                 assert_eq!(status, "needs_review");
+                assert!(output.diagnostics.iter().any(|issue| {
+                    issue["item_index"] == 1
+                        && issue["field"] == "collection_date"
+                        && issue["reason"] == "missing"
+                }));
                 assert!(
-                    output
+                    !output
                         .warnings
                         .iter()
                         .any(|w| w.contains("more than one collection date"))
                 );
+            }
+            if page == 3 && scenario == "two dated rows" {
+                assert_eq!(
+                    output.observations[1].sampled_at.as_deref(),
+                    Some("2024-11-28")
+                );
+                assert!(output.warnings.is_empty());
+                assert_eq!(status, "extracted");
             }
         }
     }

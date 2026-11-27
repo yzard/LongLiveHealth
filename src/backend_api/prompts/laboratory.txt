@@ -15,7 +15,7 @@ FIELDS
 - raw_result: the printed result with its comparator, qualifier or range (">1000.0", "<0.1", "Negative", "阴性", "1+"), without unit, flag or annotation. When a cell prints "402 mcg/dL (calc)", raw_result is "402", raw_unit is "mcg/dL" and notes is "(calc)".
 - raw_unit: the unit printed for this row, including multipliers such as ×10^9/L. Null if the unit cell is blank. Never take a unit from the reference text, another row or what the test usually uses.
 - reference_range: the text in this row's reference column, also when it is a word such as NEGATIVE, NOT PRESENT or 阴性, else null.
-- report_flag: the printed flag for this row (↑, ↓, H, L, N, 偏高, 偏低, Above High Normal), else null.
+- report_flag: the printed flag or status for this row exactly as printed, also when it states a normal result, with all lines of a wrapped flag (↑, ↓, H, L, N, 偏高, 偏低, In Range, Above High Normal), else null. Never take it from the reference column.
 - section_heading: the printed heading of the table or panel, else null.
 - notes: a printed calculation annotation such as (calc), or a footnote, for this row only, else null.
 - quote: the full printed row as one line.
