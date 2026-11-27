@@ -389,3 +389,45 @@ async fn category_frames_retain_versions_and_deletions_and_recover_failed_commit
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn orphan_cleanup_preserves_referenced_files_and_queued_cleanup() {
+    let (_dir, state) = fixture().await;
+    let user = add_user(&state, "originals").await;
+    let root = &state.config.data_dir;
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        root.join("database.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    let source = format!("raw/{}/apple_health", user.user_id);
+    std::fs::create_dir_all(root.join(&source)).unwrap();
+    let path = |name: &str| format!("{source}/{name}");
+    for name in ["frames", "whole", "queued", "orphan"] {
+        std::fs::write(root.join(path(name)), name).unwrap();
+    }
+    sqlx::query("INSERT INTO health_records (user_id,platform,source_id,record_id,record_type,start_at,end_at,version,deleted,payload_json) VALUES (?,'apple_health','test','sample','steps',1,1,1,0,'{}')")
+        .bind(&user.user_id).execute(&pool).await.unwrap();
+    for (name, offset, length) in [("frames", Some(0), Some(6)), ("whole", None, None)] {
+        sqlx::query("INSERT INTO health_originals (user_id,platform,source_id,record_id,raw_id,raw_path,raw_offset,raw_length,received_at) VALUES (?,'apple_health','test','sample',?,?,?,?,1)")
+            .bind(&user.user_id).bind(name).bind(path(name)).bind(offset).bind(length).execute(&pool).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO cleanup_files (cleanup_id,relative_path,created_at) VALUES ('queued',?,1)",
+    )
+    .bind(path("queued"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    longlivehealth::raw::remove_orphans(&state.database, root)
+        .await
+        .unwrap();
+    for name in ["frames", "whole", "queued"] {
+        assert_eq!(
+            std::fs::read_to_string(root.join(path(name))).unwrap(),
+            name
+        );
+    }
+    assert!(!root.join(path("orphan")).exists());
+}

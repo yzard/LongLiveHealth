@@ -634,7 +634,11 @@ pub const UPLOAD_DELETED: &str =
 pub const TOMBSTONE_UPLOAD: &str = "INSERT INTO deleted_uploads (user_id, upload_id) SELECT user_id, upload_id FROM raw_files WHERE user_id = ? AND file_id = ? ON CONFLICT DO NOTHING";
 pub const DUPLICATE_FILES: &str = "SELECT file_id, original_name FROM raw_files WHERE user_id = ? AND sha256 = (SELECT sha256 FROM raw_files WHERE user_id = ? AND file_id = ?) AND file_id != ? ORDER BY file_id LIMIT 100";
 
-pub const RAW_PATHS: &str = "SELECT relative_path FROM raw_files UNION SELECT raw_path AS relative_path FROM health_originals UNION SELECT relative_path FROM cleanup_files";
+pub const RAW_PATH_REFERENCED: &str = "
+    SELECT EXISTS (SELECT 1 FROM raw_files WHERE relative_path = ?1)
+        OR EXISTS (SELECT 1 FROM health_originals WHERE raw_path = ?1 AND raw_offset IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM health_originals WHERE raw_path = ?1 AND raw_offset IS NULL)
+        OR EXISTS (SELECT 1 FROM cleanup_files WHERE relative_path = ?1)";
 pub const HEALTH_RAW_TO_DELETE: &str = "SELECT raw_path FROM health_originals WHERE user_id = ? AND platform = ? AND record_id = ? AND (source_id = ? OR ? = '*')";
 pub const HEALTH_RAW_LIST: &str = "SELECT raw_id AS revision_id, platform, source_id, record_id, raw_path, received_at, raw_offset, raw_length FROM health_originals WHERE user_id = ? AND (? IS NULL OR raw_id > ?) ORDER BY raw_id LIMIT ?";
 pub const HEALTH_RAW_GET: &str = "SELECT raw_path, raw_offset, raw_length FROM health_originals WHERE user_id = ? AND raw_id = ?";

@@ -519,7 +519,3 @@ pub fn validation_issues(
     }
     issues
 }
-
-// The candidate stays offline until the paired vision evaluation passes.
-#[cfg(test)]
-mod candidate;

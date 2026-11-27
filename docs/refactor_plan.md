@@ -203,60 +203,6 @@ These limitations already exist in the shipped apps. Stage 1 records current beh
 
 Ownership inspection found account-scoped handlers and role checks at `routes.rs:149–209,326–354,573–604`, `accounts.rs:74–100,128–141` and `lab_metric_metadata.rs:218–259`. No confirmed cross-account read emerged on these paths. Test the boundary with two synthetic owners, including identical record/source IDs, foreign candidate IDs, downloads, delayed workers and deleted resources.
 
-## OCR design and deletion boundary
-
-Use a versioned, private provider response for the next prompt, proposed as `laboratory-page-v23`. Keep the mobile report and submission payloads from the matrix. The worker already reads image and positioned text together. It has no general Rust table-layout parser to remove. The current v22 prompt already describes wrapped rows, column alignment and identity conflicts. Its main weakness is asking the model and Rust to resolve the same measurement in different ways.
-
-### Prompt and response
-
-1. Send one rendered page, its dimensions, page number, positioned PDF words and verified report-header evidence. Mark document and catalog content as untrusted data.
-2. Ask the model to inventory visual rows, then transcribe each occurrence in page order. Join wrapped text using visible columns. Preserve repeated rows, comparators, printed multipliers, local codes, qualifiers and inclusive bounds. Leave unreadable cells null.
-3. Ask for the source of each date and unit. Accept a shared header only when its specimen and panel govern the row. Keep collection, birth, print and receipt dates distinct. Record uncertainty without guessing a unit from a value or reference.
-4. Supply the account's eligible IDs, approved names/aliases, units, linked LOINCs and official code names. Ask for one evidence-backed suggestion per row. Distinguish analyte, specimen, property, method, fraction and scale. A catalog code must never appear as a printed code unless it is visible.
-5. Return a closed JSON object. Exclude reviewer choices, assigned IDs, converted numbers, diagnoses and automatic links. Ask for short evidence quotes and reasons, without requesting hidden reasoning. Keep the single request per page and current image/token limits.
-
-| Proposed private schema | Required shape and semantics |
-|---|---|
-| Page object | Require `schema_version,page,report_title,source_name,observations,warnings`. Fix the version and expected page number. Use string or null for optional metadata, arrays for rows and warnings, and reject unknown keys. Permit a valid empty page. |
-| Printed row | Require `raw_name,raw_lab_code,printed_loinc,raw_result,raw_unit,reference_range,report_flag,sampled_at,section_heading,specimen,source,date_evidence,unit_evidence,proposal,negative_threshold`. Transcribe text exactly. Optional values use explicit null. Keep comparisons, ranges and annotations in the raw strings. A missing required measurement produces an indexed diagnostic. Separate the printed LOINC from the local lab code internally. Project the actual printed name/code into the existing public representation. |
-| Source | Require `source.{page,quote,bounding_box}`. Bounding box is null or four finite normalized coordinates. Each date/unit evidence object specifies `origin=row/header,page,quote` or is null. Keep raw result/unit and evidence even when interpretation fails. |
-| Proposal | A tagged choice `existing` carries an eligible `metric_id` as a suggestion and evidence for the choice. `new` carries suggested `name,standard_unit`. `unresolved` carries a reason. Forbid conflicting branches. Blank target and explicit unit `1` retain distinct meanings. Map to the existing OCR hint fields. Only a human New → Submit creates a Browse ID. |
-| Negative threshold | Null or `{analyte,comparator,value,unit,page,quote}`. Require the printed positive coefficient and its exact comparator. Require a definition for the same assay, result category and unit. Reject analytical sensitivity or a neighboring range as proof. When evidence is unverifiable, display the original qualitative result and send it to review. |
-| Implementation | Keep the schema beside `prompts/laboratory.txt`. Test the schema and Rust decoder against the same cases. Request provider-side JSON Schema constraints only after an authenticated synthetic vision probe demonstrates support. Otherwise send the same schema in the prompt and validate locally. A provider error stays visible. Analytics keeps its existing request contract. |
-
-Archive the received provider body and content, prompt version, model label, page, run and diagnostics in existing extraction storage. Preserve the current `reports/input/get` and `reports/extraction/get` shapes. Keep richer evidence in the versioned archive. Project only supported fields into `ImportedBloodTestItem`. Its strict decoder also reads persisted payloads and accepts data that older clients send back. Match threshold evidence to the precise source occurrence and revision. An edited assay, value, date or unit invalidates that derived claim.
-
-### Rust changes after the replacement passes
-
-| Current implementation | Disposition |
-|---|---|
-| `ocr.rs:23–81,331–444`, `provider.rs:93–108`, `worker.rs:558–622` | Delete the bare-array `ModelPage::Observations` branch for new live responses, optional-hint repair loop, and the OCR fence-stripping/reparse pass. Decode one object into page metadata and individually validated rows. Return a typed outcome plus original response bytes. Serialize once at the archive boundary. Preserve archived v22 evidence and analytics' parser where it still has callers. |
-| `laboratory.rs:852–981` (`name_similarity`, scoring in `metric_suggestions`), `reports.rs:500–716`, `ocr.rs:357–422` | Take fuzzy name ranking, normalized edit-distance thresholds, and issuer/section interpretation out of the new OCR candidate path. Map the model's suggestion through deterministic eligibility and identity rules. Preserve exact approved aliases, reviewed source-qualified identities, official codes and all manual search choices. Delete a helper only after tracing non-OCR callers. Existing pending/manual rows must still populate the mobile suggestion list. |
-| `ocr.rs:411–429`, `laboratory.rs:1568–1580`, `prompts/laboratory.txt:19–25` | Delete parsing and comparison of a model-calculated normalization from new replies. Compute the derived value once with the existing Decimal conversion. Populate the existing response field when warranted. Remove the prompt's arithmetic and exact-English WBC warning instructions. Rust keeps the WBC check and the current warning codes/messages consumed by Swift. |
-| `worker.rs:270–294`, `ocr.rs:449–501`, `documents.rs:274–369` | Remove blanket date filling and missing-date suppression. Keep the bounded, attributable MDLand header evidence as input until the replacement matches its supported continuation cases. Remove source-specific interpretation branches only after the per-row evidence cases pass. |
-| `reports.rs:300–320` (`negative_bound`), `prompts/laboratory.txt:11` | Stop generating the magic notes line. Derive the public bound from validated evidence. Read historical notes and archives without rewriting them. Require corroboration before presenting a historical notes-only claim as a number. |
-| `worker.rs:233–251`, `ocr.rs:249–278,291–327` | Pass bounded page bytes to preprocessing. Delete the encode/decode round trip before resize. Encode only the final PNG for the provider. Keep orientation, allocation limits and the normalized coordinate system. |
-| `laboratory_names.rs:4–60`, `laboratory.rs:167–329,371–503,983–1177,1265–1569`, `loinc.rs:241–286`, `reports.rs:89–195` | Keep the deterministic boundary. Validate page, termination, field sizes, dates, source coordinates, row count (2,000), account catalog membership, approved identity and official LOINC replacement/method rules. Keep exact conversions, uncertainty, range inclusivity and administrative-field exclusions. Compare absolute WBC subcounts only to a unique total for the same sample/panel with compatible units. Keep percentage/rounding cross-checks. Never repair the printed numbers. |
-| `worker.rs:435–555,625–714`, `database/queries.rs:297–312` | Keep lease validation, raw diagnostics, candidate occurrence identity, user-edit protection, replay, and complete-run rescan publication. A bad required row can fail the job while preserving valid ordinary drafts. A warning alone can yield a successful job with a page marked `needs_review`. |
-
-### Evaluation before deleting rules
-
-The template and runbook name `http://192.168.1.20:8080/v1` and `qwen3.8-flash-next-nvfp4`. The template sets temperature 0, thinking off, 16,384 OCR output tokens, 2,097,152 image pixels and a 900-second timeout. The unauthenticated host probe of `GET /v1/models` returned HTTP 401 at 18:49 UTC on November 26. Both tracked templates contain an empty key. This checkout has no `playground/backend_api/config.toml`. The address answered from this host. Model listing, container reachability, authenticated generation, schema support and image accuracy remain unverified. Use the intended operator TOML for the isolated evaluation. See `src/backend_api/config.toml:21–36`, `docker/config.toml:21–36` and `docs/runbooks/ocr.md:7–36`.
-
-| Available material | Use in the comparison |
-|---|---|
-| `tests/docker/fixtures/synthetic-blood-work.png`, `tests/docker/unified_inference.py:51–81` | Real image upload, two result rows, dates, review, archived reply. Replace the hardcoded iq3_s model assertion with the expected model for that run. |
-| `tests/docker/deployment.py:200–281,460–504` and `collection_dates.py:23–89` | Generate image, text PDF, mixed/scanned pages, two collection dates, DOB, print date and a genuinely undated row. Replace the historical v5 prompt assertion with the independently specified baseline or candidate version. Update the v5 CSV conversion assertion at line 771 against the expected conversion version (v11 at this revision). Feed the date image through the normal worker too. Its direct-model script omits the worker's catalog. |
-| `tests/backend_api/documents.rs:4–41,71–93,195–250`, `files.rs:4–54` | PDF word geometry, continuations, empty text layer, source-specific header, PNG and HEIC/JPEG transport. A minimal codec fixture exercises file handling only. |
-| `tests/backend_api/ocr.rs:5,83,240,271,307,372,469,533`, `worker.rs:235,401,516,791,921,1039,1215,1337` under tests | Replay supplied completions, truncated JSON, invalid fields, code/unit conflicts, WBC panels, failed rescan, cancellation and edit protection. Mock responses test acceptance and storage, independent of model skill. |
-| `tests/backend_api/fixtures/function_health_markers.json`, `metric_history.rs:1380` under tests | 118 catalog entries. Use selected difficult pairs in generated pages. The catalog provides matching examples and contains no labeled page coordinates. |
-| `tests/ios/simulator_fixture.py`, `tests/android/ui_smoke.py`, `docs/runbooks/ocr.md:27–39` | Mobile synthetic fixtures exercise review and presentation. The historical private 11-page, 126-result evaluation is optional with separate authorization. Its older prompt results cannot establish the v22 baseline. |
-
-1. Freeze a human-labeled corpus before tuning. Reserve held-out layouts. Include two columns, wrapped names, date headers, repeated equal rows, poor scans, missing units, explicit 1, ambiguous LOINCs, fractions and multiple WBC panels. Label occurrences by page and visual position. Keep expected result, raw unit, code, flag, reference, date, evidence and acceptable unresolved decisions.
-2. Run the baseline revision and candidate on separate, fresh synthetic data roots through upload → job → report and raw evidence retrieval. Use identical files, catalog IDs, alias definitions, model, generation parameters, pixel budget and Poppler settings. Alternate runs and repeat difficult pages three times. Keep each response and failure under the ignored build tree.
-3. Score one-to-one row matching, precision/recall per layout, exact field matches per field, evidence localization, unsupported candidate rate, correct abstentions and false links. Count failed pages and missing rows in the denominator. Track reviewer corrections, WBC discrepancies, timeouts, token usage and seconds per page. Keep raw transcription scores separate from derived math and human corrections.
-4. Release gate for this corpus: zero unsupported assignments, fabricated dates/units/bounds, lost distinct occurrences, or overwritten originals. All safety fixtures must pass. Require critical-field accuracy and row recall at least equal to baseline in each layout group. Require improvement on a preselected complex-layout failure. Publish counts, denominators, per-page differences and runtime. If evidence is insufficient or vision access fails, retain the current production path. Keep candidate development and offline fixture results available for the next paired run.
-
 ## Storage and rollback
 
 Keep main schema 9 and draft schema 3. The current opener accepts main versions 0, 8 and 9, and draft versions 0, 1, 2 and 3. Version 0 is the initialization path. Older documents quote different versions. Use `database/mod.rs:35–120`, `database/drafts.rs:6–62` and the checked-in SQL as the implementation contract.
@@ -374,32 +320,9 @@ llh_rust_checks
 
 Accept when a lost lease cannot write, late completion cannot revive a deleted report, and the rescan transaction invalidates an intervening export. Force the file-relocation race with a synchronization barrier. Compare original downloads and verify that retries retain human-edited drafts and distinct printed occurrences. At the release gate, repeat the delayed-body test over the packaged proxy.
 
-### 5. Replace OCR interpretation and measure it before cutover
+### 5. OCR replacement (dropped)
 
-Start after the mobile contract, association tests and worker changes pass in Stages 1, 3 and 4. Change `prompts/laboratory.txt`, a versioned schema in `prompts/`, `ocr.rs`, `provider.rs`, `documents.rs`, `reports.rs`, `worker.rs`, `tests/backend_api/{documents,ocr,worker}.rs` and `tests/docker/`.
-
-First build a v22 baseline from the fixed revision in a separate checkout. Build the candidate against the same inputs. Implement the prompt, private response type and deterministic adapter specified above. Keep a versioned archive and indexed diagnostics for each failure. Cover an old report's raw-output display, submit after OCR, edited rows on ordinary retry, and the explicit clear-at-start rescan contract. Remove the superseded live branches after the evaluation gate passes. Use the prior image for rollback instead of keeping two production inference pipelines.
-
-Add `tests/docker/ocr_eval.py` in this stage. Give it the arguments below. It must run each tagged image in its own disposable environment, seed identical catalog fixtures, submit the frozen pages and compare results with human labels. Keep the experiment independent of mobile and production databases. Use the offline tests to validate the scorer on a known deletion, wrong unit, swapped date and duplicate observation.
-
-```bash
-llh_cargo test --locked --release --test backend_api ocr::
-llh_cargo test --locked --release --test backend_api documents::
-llh_cargo test --locked --release --test backend_api worker::
-llh_contract
-llh_rust_checks
-```
-
-On the evaluation host, set `LLH_BASELINE_ROOT` to the separate checkout of the baseline commit with the official LOINC ZIP. Set `LLH_EVAL_CONFIG` to an existing operator TOML authorized for synthetic inference. The variable names hold paths only. Use a distinct synthetic data root for each image. The direct date script requires Pillow and the directory containing that TOML as `--data-dir`. The main quality comparison must go through the worker.
-
-```bash
-(cd "${LLH_BASELINE_ROOT:?baseline checkout required}" && ./build_docker.sh refactor-ocr-v22)
-./build_docker.sh refactor-ocr-v23
-python3 -B tests/docker/ocr_eval.py --baseline-image longlivehealth-backend-api:refactor-ocr-v22 --candidate-image longlivehealth-backend-api:refactor-ocr-v23 --llm-config "${LLH_EVAL_CONFIG:?operator TOML path required}" --output build/ocr-eval
-LONGLIVEHEALTH_API_IMAGE=longlivehealth-backend-api:refactor-ocr-v23 python3 -B tests/docker/deployment.py --ocr --llm-config "$LLH_EVAL_CONFIG"
-```
-
-Accept when the paired comparison meets all corpus gates above, malformed required rows remain attributable, and client-visible review actions pass with both versions of archived evidence. If authentication, vision or model support is unavailable, record the blocked live gate and defer production cutover. Other stages can proceed on the current OCR version.
+The offline evaluation is complete. Production uses the v22 prompt.
 
 ### 6. Make restore and startup preserve existing data
 

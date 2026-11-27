@@ -3,8 +3,7 @@ use crate::{
     error::AppError,
 };
 use sha2::{Digest, Sha256};
-use sqlx::Row;
-use std::{collections::HashSet, path::Path};
+use std::path::Path;
 use tokio::io::AsyncWriteExt;
 
 const RESERVED_SOURCES: &[&str] = &[
@@ -185,12 +184,6 @@ pub(crate) async fn sync_archive_directories(
 }
 
 pub async fn remove_orphans(database: &Database, data_dir: &Path) -> Result<(), AppError> {
-    let paths: HashSet<String> = sqlx::query(queries::RAW_PATHS)
-        .fetch_all(&database.pool)
-        .await?
-        .into_iter()
-        .map(|row| row.get("relative_path"))
-        .collect();
     let mut users = tokio::fs::read_dir(data_dir.join("raw")).await?;
     while let Some(user) = users.next_entry().await? {
         let user_id = user.file_name().to_string_lossy().into_owned();
@@ -212,7 +205,11 @@ pub async fn remove_orphans(database: &Database, data_dir: &Path) -> Result<(), 
                     "raw/{user_id}/{source_name}/{}",
                     file.file_name().to_string_lossy()
                 );
-                if !paths.contains(&relative) {
+                let referenced = sqlx::query_scalar::<_, bool>(queries::RAW_PATH_REFERENCED)
+                    .bind(&relative)
+                    .fetch_one(&database.pool)
+                    .await?;
+                if !referenced {
                     tokio::fs::remove_file(file.path()).await?;
                 }
             }
