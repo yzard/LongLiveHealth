@@ -334,17 +334,79 @@ pub(crate) fn clinical_assessment(point: &Value, value: f64, unit: &str) -> Opti
     Some(answer)
 }
 
-fn day_key(row: &Value) -> Option<(&str, &str, i64)> {
-    let start = row["start_at"]
-        .as_i64()
-        .or_else(|| Some((numeric(&row["last_at"])? as i64).div_euclid(86400) * 86400))?;
-    Some((row["source"].as_str()?, row["unit"].as_str()?, start))
+struct DaySample {
+    at: f64,
+    value: f64,
+    unit: Option<String>,
+    observation: bool,
+}
+
+fn utc_day(at: f64) -> i64 {
+    (at.floor() as i64).div_euclid(86400)
+}
+
+// Replace the scalar samples that the original row actually aggregated. Keep the original
+// row when it contains bounds or when the available points cannot account for its count.
+fn replace_day(
+    row: &Value,
+    samples: &BTreeMap<(String, i64), Vec<DaySample>>,
+    remaining: &mut crate::chart::PeriodRanges,
+) -> bool {
+    let (Some(source), Some(unit), Some(last), Some(latest)) = (
+        row["source"].as_str(),
+        row["unit"].as_str(),
+        numeric(&row["last_at"]),
+        numeric(&row["latest_value"]),
+    ) else {
+        return false;
+    };
+    if row.get("mean").is_some_and(Value::is_null) {
+        return false;
+    }
+    let Some(samples) = samples.get(&(source.to_owned(), utc_day(last))) else {
+        return false;
+    };
+    let first = numeric(&row["first_at"])
+        .or_else(|| numeric(&row["start_at"]))
+        .unwrap_or(last);
+    let mut values = BTreeSet::new();
+    let mut other = BTreeSet::new();
+    let mut has_observation = false;
+    for sample in samples
+        .iter()
+        .filter(|s| s.at >= first && s.at <= last && s.unit.as_deref().is_none_or(|u| u == unit))
+    {
+        let key = (sample.at.to_bits(), sample.value.to_bits());
+        values.insert(key);
+        if sample.observation {
+            has_observation = true;
+        } else {
+            other.insert(key);
+        }
+    }
+    if !has_observation
+        || !values.contains(&(last.to_bits(), latest.to_bits()))
+        || row["count"]
+            .as_u64()
+            .is_some_and(|count| count != values.len() as u64)
+    {
+        return false;
+    }
+    for (at, value) in other {
+        remaining.add(
+            source.to_owned(),
+            unit.to_owned(),
+            f64::from_bits(at),
+            f64::from_bits(value),
+        );
+    }
+    true
 }
 
 pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
     let mut points = Vec::new();
     let mut days = Vec::new();
-    let mut other_samples = Vec::new();
+    let mut samples = BTreeMap::<_, Vec<DaySample>>::new();
     for point in result["points"].as_array().into_iter().flatten() {
         // Clinical history coalesces display duplicates, but each original owns its interval.
         let originals = point["original_records"]
@@ -377,17 +439,22 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
                 days.push((index, row));
             }
         }
-        if days.len() == before
-            && let (Some(source), Some(unit), Some(at), Some(value)) = (
-                point["source_key"]
-                    .as_str()
-                    .or_else(|| point["source_id"].as_str()),
-                point["unit"].as_str(),
-                numeric(&point["timestamp"]),
-                numeric(&point["value"]),
-            )
-        {
-            other_samples.push((source.to_owned(), unit.to_owned(), at, value));
+        if let (Some(source), Some(at), Some(value)) = (
+            point["source_key"]
+                .as_str()
+                .or_else(|| point["source_id"].as_str()),
+            numeric(&point["timestamp"]),
+            numeric(&point["value"]),
+        ) {
+            samples
+                .entry((source.to_owned(), utc_day(at)))
+                .or_default()
+                .push(DaySample {
+                    at,
+                    value,
+                    unit: point["unit"].as_str().map(str::to_owned),
+                    observation: days.len() > before,
+                });
         }
     }
     let mut point_index: BTreeMap<(String, u64), Vec<&Value>> = BTreeMap::new();
@@ -410,24 +477,9 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
                 .and_then(Value::as_array_mut)
             && !rows.is_empty()
         {
-            let covered: BTreeSet<_> = days.iter().filter_map(|(_, row)| day_key(row)).collect();
-            // A meter and a clinical record can share the same source, unit and day.
-            // In that bucket keep the aggregate of only the remaining meter samples.
             let mut remainder =
                 crate::chart::PeriodRanges::new("W", chrono_tz::UTC, (0, 0)).unwrap();
-            let mut seen = BTreeSet::new();
-            for (source, unit, at, value) in other_samples {
-                let start = (at.floor() as i64).div_euclid(86400) * 86400;
-                if covered.contains(&(source.as_str(), unit.as_str(), start))
-                    && seen.insert((source.clone(), unit.clone(), at.to_bits(), value.to_bits()))
-                {
-                    remainder.add(source, unit, at, value);
-                }
-            }
-            rows.retain(|row| {
-                day_key(row).is_none_or(|key| !covered.contains(&key))
-                    || row["latest_value"].is_null()
-            });
+            rows.retain(|row| !replace_day(row, &samples, &mut remainder));
             let mut retained = std::mem::take(rows);
             for (index, row) in days {
                 observation_indices.push(index);

@@ -592,14 +592,16 @@ fn mixed_chart_keeps_same_week_lab_intervals_and_meter_days() {
         {"source_key":"lab","unit":"mg/dL","timestamp":100,"value":90,"report_id":"a","reference":{"lower":70,"unit":"mg/dL"}},
         {"source_key":"lab","unit":"mg/dL","timestamp":200,"value":95,"report_id":"b","reference":{"lower":65,"unit":"mg/dL"}},
         {"source_key":"lab","unit":"mg/dL","timestamp":300,"value":80},
+        {"source_key":"lab","timestamp":400,"value":88},
         {"source_key":"meter","timestamp":86500,"value":85}
     ]);
     let meter = json!({"source":"meter","unit":"mg/dL","start_at":86400,"last_at":86500,"count":2,"latest_value":85,"mean":84});
+    let no_unit_point_day = json!({"source":"lab","unit":"mg/dL","first_at":400,"last_at":400,"latest_value":88,"mean":88,"count":1});
     let mut chart = json!({"points":points,"chart_ranges":{"reference_days":[
-        {"source":"lab","unit":"mg/dL","start_at":0,"last_at":300,"count":3,"latest_value":80}, meter]}});
+        {"source":"lab","unit":"mg/dL","start_at":0,"last_at":300,"count":3,"latest_value":80}, no_unit_point_day, meter]}});
     annotate(&mut chart, "glucose", &Profile::default());
     let rows = chart["chart_ranges"]["reference_days"].as_array().unwrap();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     for (at, lower, report) in [(100.0, 70.0, "a"), (200.0, 65.0, "b")] {
         let row = rows.iter().find(|row| row["last_at"] == at).unwrap();
         assert_eq!(row["count"], 1);
@@ -612,6 +614,10 @@ fn mixed_chart_keeps_same_week_lab_intervals_and_meter_days() {
     let mixed = rows.iter().find(|row| row["last_at"] == 300.0).unwrap();
     assert_eq!(mixed["count"], 1);
     assert_eq!(mixed["mean"], 80.0);
+    let preserved = rows.iter().find(|row| row["last_at"] == 400).unwrap();
+    for (field, expected) in no_unit_point_day.as_object().unwrap() {
+        assert_eq!(&preserved[field], expected);
+    }
     let retained = rows.iter().find(|row| row["source"] == "meter").unwrap();
     for (field, expected) in meter.as_object().unwrap() {
         assert_eq!(&retained[field], expected);
