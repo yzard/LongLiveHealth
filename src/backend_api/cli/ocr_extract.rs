@@ -10,6 +10,7 @@ use serde_json::json;
 use std::{
     io::Write,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Instant,
 };
 
@@ -42,13 +43,14 @@ pub(super) async fn run(data_dir: &Path, args: Arguments) -> Result<(), AppError
             let evidence = pages
                 .evidence(&database.cpu, &args.input, page, pdf)
                 .await?;
+            let evidence = Arc::new(evidence);
             let bytes = worker::render_page(&args.input, scratch.path(), page, pdf).await?;
             let decoded = ocr::extract(
                 &database.cpu,
                 &config,
                 page,
                 bytes,
-                &evidence,
+                evidence.clone(),
                 catalog.clone(),
             )
             .await?;

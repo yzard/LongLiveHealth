@@ -123,3 +123,29 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
         }
     }
 }
+
+#[test]
+fn invalid_model_output_and_provider_failures_return_different_errors() {
+    let decode = |status_code| {
+        ocr::decode(
+            crate::provider::Completion {
+                status_code,
+                response_body: "{}".into(),
+            },
+            "fixture",
+            1,
+            &MetricCatalog::default(),
+            &PageEvidence::image(),
+        )
+        .into_page()
+    };
+    assert!(matches!(
+        decode(200),
+        Err(AppError::Invalid(
+            "OCR service returned invalid structured output"
+        ))
+    ));
+    for status in [422, 503] {
+        assert!(matches!(decode(status), Err(AppError::ProviderUnavailable)));
+    }
+}

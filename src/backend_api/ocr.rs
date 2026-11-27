@@ -100,6 +100,13 @@ pub(crate) async fn database_metrics(
 }
 
 #[derive(Serialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+enum CompletionError {
+    InferenceServiceFailed,
+    InvalidStructuredOutput,
+}
+
+#[derive(Serialize)]
 pub struct DecodedCompletion {
     #[serde(skip)]
     pub status_code: u16,
@@ -111,7 +118,19 @@ pub struct DecodedCompletion {
     #[serde(flatten)]
     pub(crate) page: Option<ExtractedPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) error: Option<Value>,
+    error: Option<CompletionError>,
+}
+
+impl DecodedCompletion {
+    pub(crate) fn into_page(self) -> Result<(ExtractedPage, String, String), AppError> {
+        match (self.page, self.content, self.error) {
+            (Some(page), Some(content), None) => Ok((page, content, self.model)),
+            (_, _, Some(CompletionError::InvalidStructuredOutput)) => Err(AppError::Invalid(
+                "OCR service returned invalid structured output",
+            )),
+            _ => Err(AppError::ProviderUnavailable),
+        }
+    }
 }
 
 pub(crate) async fn extract(
@@ -119,14 +138,13 @@ pub(crate) async fn extract(
     config: &crate::config::Config,
     page: i64,
     bytes: Vec<u8>,
-    evidence: &crate::documents::PageEvidence,
+    evidence: Arc<crate::documents::PageEvidence>,
     catalog_metrics: Arc<MetricCatalog>,
 ) -> Result<DecodedCompletion, AppError> {
     let budget = config.extraction.image_pixel_budget;
     let maximum_image_pixels = config.storage.maximum_image_pixels;
     let prompt_metrics = catalog_metrics.clone();
     let page_evidence = evidence.clone();
-    let decode_evidence = evidence.clone();
     let messages = cpu
         .run_background(move || {
             prepare_messages(
@@ -146,16 +164,8 @@ pub(crate) async fn extract(
         .insert("max_tokens".into(), json!(config.extraction.output_tokens));
     let reply = crate::provider::complete_once(&provider, messages).await?;
     let model = provider.model.clone();
-    cpu.run_background(move || {
-        Ok(decode(
-            reply,
-            &model,
-            page,
-            &catalog_metrics,
-            &decode_evidence,
-        ))
-    })
-    .await
+    cpu.run_background(move || Ok(decode(reply, &model, page, &catalog_metrics, &evidence)))
+        .await
 }
 
 pub fn prepare_messages(
@@ -277,7 +287,7 @@ pub fn decode(
     let mut status_code = reply.status_code;
     let mut output = None;
     let error = if !(200..300).contains(&status_code) {
-        Some("inference_service_failed")
+        Some(CompletionError::InferenceServiceFailed)
     } else if let Some(mut rows) = choice
         .filter(|c| c["finish_reason"] == "stop")
         .and(content)
@@ -301,7 +311,7 @@ pub fn decode(
         None
     } else {
         status_code = 422;
-        Some("invalid_structured_output")
+        Some(CompletionError::InvalidStructuredOutput)
     };
     DecodedCompletion {
         status_code,
@@ -311,7 +321,7 @@ pub fn decode(
         content: content.map(str::to_owned),
         raw_response_body: reply.response_body,
         page: output,
-        error: error.map(|code| json!({"code":code})),
+        error,
     }
 }
 

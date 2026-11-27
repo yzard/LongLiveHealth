@@ -25,6 +25,12 @@ fn shared_inference_archives_original_and_rejects_truncation_or_a_wrong_page() {
         assert_eq!(envelope["prompt_version"], "laboratory-page-v23");
         if status == 200 {
             assert_eq!(envelope["source_name"], "Synthetic Lab");
+            assert!(envelope.get("error").is_none());
+        } else {
+            assert_eq!(
+                envelope["error"],
+                json!({"code":"invalid_structured_output"})
+            );
         }
     }
 }
@@ -448,6 +454,21 @@ fn ocr_mapping_hints_stay_separate_from_an_assigned_metric() {
     assert_eq!(canonical["ocr_metric_candidate"], "ldh");
     assert!(canonical["ocr_new_metric"].is_null());
     assert!(canonical["metric_id"].is_null());
+    row["metric_id"] = json!("custom:owned");
+    row["review_note"] = json!("Model review note");
+    row["new_item"] = json!(["New proposal", "U/L"]);
+    let matched = wrap(&row);
+    assert_eq!(matched["ocr_metric_candidate"], "ldh");
+    assert!(matched["ocr_new_metric"].is_null());
+    assert!(matched["ocr_mapping_note"].is_null());
+    row["raw_name"] = json!("Unrecognized assay");
+    let unrecognized = wrap(&row);
+    assert!(unrecognized["ocr_metric_candidate"].is_null());
+    assert!(unrecognized["ocr_new_metric"].is_null());
+    assert_eq!(
+        unrecognized["ocr_mapping_note"],
+        "Review the proposed item against the source."
+    );
     row["raw_name"] = json!("POLYS (31160-5)");
     row["raw_unit"] = json!("%");
     row["metric_id"] = json!("neutrophil_percent");

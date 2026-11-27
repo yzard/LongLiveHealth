@@ -9,6 +9,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
@@ -179,7 +180,8 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         let evidence = pages
             .evidence(&state.database.cpu, &source, page, pdf)
             .await?;
-        save_input(state, job, &run_id, page, &evidence).await?;
+        let evidence = Arc::new(evidence);
+        save_input(state, job, &run_id, page, evidence.clone()).await?;
         let bytes = render_page(&source, scratch.path(), page, pdf).await?;
         let page_output = extract_page(
             state,
@@ -187,7 +189,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
             &run_id,
             page,
             bytes,
-            &evidence,
+            evidence.clone(),
             database_metrics.clone(),
         )
         .await;
@@ -525,8 +527,8 @@ async fn extract_page(
     run_id: &str,
     page: i64,
     bytes: Vec<u8>,
-    evidence: &crate::documents::PageEvidence,
-    database_metrics: std::sync::Arc<crate::ocr::MetricCatalog>,
+    evidence: Arc<PageEvidence>,
+    database_metrics: Arc<crate::ocr::MetricCatalog>,
 ) -> Result<(ExtractedPage, String, String), AppError> {
     let _permit = state
         .inference_slots
@@ -565,11 +567,7 @@ async fn extract_page(
         .await?;
     advance_revision_and_invalidate_exports(&mut transaction, &job.user_id).await?;
     transaction.commit().await?;
-    let (output, content) = decoded
-        .page
-        .zip(decoded.content)
-        .ok_or(AppError::ProviderUnavailable)?;
-    Ok((output, content, decoded.model))
+    decoded.into_page()
 }
 
 async fn save_input(
@@ -577,13 +575,12 @@ async fn save_input(
     job: &ClaimedJob,
     run_id: &str,
     page: i64,
-    evidence: &crate::documents::PageEvidence,
+    evidence: Arc<PageEvidence>,
 ) -> Result<(), AppError> {
-    let evidence = evidence.clone();
     let input_json = state
         .database
         .cpu
-        .run_background(move || Ok(serde_json::to_string(&evidence)?))
+        .run_background(move || Ok(serde_json::to_string(evidence.as_ref())?))
         .await?;
     let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
     job.verify_lease(&mut transaction).await?;

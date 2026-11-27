@@ -733,17 +733,6 @@ pub(crate) fn association_units_compatible(
     standard_unit: Option<&str>,
     payload: &crate::reports::ImportedBloodTestItem,
 ) -> bool {
-    (standard_unit.map(custom_unit) == Some("1")
-        && qualitative_shape(&payload.raw_result).is_some())
-        || printed_units_compatible(metric_id, standard_unit, payload)
-}
-
-// An unverified OCR candidate still needs compatible printed units.
-pub(crate) fn printed_units_compatible(
-    metric_id: &str,
-    standard_unit: Option<&str>,
-    payload: &ImportedBloodTestItem,
-) -> bool {
     let reported = payload
         .raw_unit
         .as_deref()
@@ -752,7 +741,9 @@ pub(crate) fn printed_units_compatible(
     let standard = standard_unit
         .map(custom_unit)
         .filter(|unit| !unit.is_empty());
-    if standard.is_none() {
+    if standard.is_none()
+        || (standard == Some("1") && qualitative_shape(&payload.raw_result).is_some())
+    {
         return true;
     }
     match reported {

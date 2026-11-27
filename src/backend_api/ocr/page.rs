@@ -190,26 +190,23 @@ fn apply_proposal(
     new_item: Option<[String; 2]>,
     review_note: Option<String>,
 ) {
-    if [
+    if laboratory::test_code_conflicts(&item.raw_name) {
+        item.ocr_mapping_note =
+            Some("The printed test name and LOINC code identify different measurements.".into());
+        return;
+    }
+    let proposal_count = [
         metric_id.is_some(),
         new_item.is_some(),
         review_note.is_some(),
     ]
     .into_iter()
     .filter(|present| *present)
-    .count()
-        > 1
-    {
-        item.ocr_mapping_note = Some(REVIEW_PROPOSAL.into());
-        return;
+    .count();
+    if proposal_count <= 1 {
+        item.ocr_metric_candidate = metric_id;
+        item.ocr_mapping_note = review_note;
     }
-    if laboratory::test_code_conflicts(&item.raw_name) {
-        item.ocr_mapping_note =
-            Some("The printed test name and LOINC code identify different measurements.".into());
-        return;
-    }
-    item.ocr_metric_candidate = metric_id;
-    item.ocr_mapping_note = review_note;
     let inferred = laboratory::resolved_metric(item).map(str::to_owned);
     if let Some(id) = inferred.as_ref().or(item.ocr_metric_candidate.as_ref()) {
         let account = catalog.metrics.iter().find(|m| m.metric_id == *id);
@@ -232,6 +229,8 @@ fn apply_proposal(
             item.ocr_metric_candidate = None;
             item.ocr_mapping_note = Some(REVIEW_PROPOSAL.into());
         }
+    } else if proposal_count > 1 {
+        item.ocr_mapping_note = Some(REVIEW_PROPOSAL.into());
     } else if let Some([name, standard_unit]) = new_item {
         let proposal = NewMetric {
             name,
