@@ -1,12 +1,43 @@
 use serde_json::{Value, json};
 
-pub fn completion(page: Value) -> Value {
-    let mut observations = page["observations"].as_array().cloned().unwrap_or_default();
-    for observation in &mut observations {
-        observation["metric_id"] = Value::Null;
+pub fn model_row(item: &Value) -> Value {
+    let mut quote = item["source"]["quote"].as_str().unwrap_or("").to_owned();
+    if let Some(date) = item["sampled_at"].as_str()
+        && !quote.contains(date)
+    {
+        quote.push(' ');
+        quote.push_str(date);
     }
-    let page = json!({"report_title":page["report_title"],"source_name":page["source_name"],"observations":observations,"warnings":page["warnings"]});
-    json!({"choices":[{"message":{"content":page.to_string()},"finish_reason":"stop"}]})
+    let new_item = item["ocr_new_metric"]
+        .as_object()
+        .map(|m| json!([m["name"], m["standard_unit"]]));
+    json!({
+        "raw_name":item["raw_name"], "raw_lab_code":item["raw_lab_code"],
+        "raw_result":item["raw_result"], "raw_unit":item["raw_unit"],
+        "reference_range":item["reference_range"], "report_flag":item["report_flag"],
+        "sampled_at":item["sampled_at"], "date_printed":item["sampled_at"],
+        "section_heading":item["ocr_section_heading"], "notes":item["notes"], "quote":quote,
+        "metric_id":item["ocr_metric_candidate"], "new_item":new_item, "review_note":item["ocr_mapping_note"]
+    })
+}
+
+pub fn completion(page: Value) -> Value {
+    let items = page["observations"].as_array().unwrap();
+    let rows: Vec<_> = items.iter().map(model_row).collect();
+    let mut model = super::ocr::v23_page(json!(rows));
+    model["page"] = page["page"]
+        .as_i64()
+        .or_else(|| {
+            items
+                .first()
+                .and_then(|item| item["source"]["page"].as_i64())
+        })
+        .unwrap_or(1)
+        .into();
+    for key in ["report_title", "source_name", "warnings"] {
+        model[key] = page[key].clone();
+    }
+    super::ocr::model_reply(&model)
 }
 pub fn request_page(request: &Value) -> i64 {
     let evidence: Value = serde_json::from_str(
@@ -43,12 +74,27 @@ pub async fn mock() -> (String, tokio::task::JoinHandle<()>) {
                 .unwrap()
                 .starts_with("data:image/png;base64,")
         );
-        let mut observation = crate::observation_payload();
-        observation.metric_id = None;
-        observation.source.page = request_page(&request);
-        axum::Json(completion(
-            json!({"report_title":"Comprehensive laboratory report","source_name":"Function Health","observations":[observation],"warnings":[]}),
-        ))
+        let evidence: Value = serde_json::from_str(
+            request["messages"][1]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let item = json!(crate::observation_payload());
+        let mut row = model_row(&item);
+        let mut page = super::ocr::v23_page(json!([]));
+        if evidence["text_layer"].is_null() {
+            // The image fixture has a collection date in the panel header.
+            row["quote"] = item["source"]["quote"].clone();
+            row["sampled_at"] = Value::Null;
+            row["date_printed"] = Value::Null;
+            page["collection_dates"] = json!([{"date":"2026-08-01","printed":"08/01/2026","quote":"Collected 08/01/2026"}]);
+        }
+        page["page"] = evidence["page"].clone();
+        page["report_title"] = json!("Comprehensive laboratory report");
+        page["source_name"] = json!("Function Health");
+        page["observations"] = json!([row]);
+        axum::Json(super::ocr::model_reply(&page))
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

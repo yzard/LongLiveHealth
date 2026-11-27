@@ -534,7 +534,7 @@ try:
             {'report_id': report, 'run_id': metadata['run_id'], 'page': metadata['page'], 'stage': metadata['stage']},
         )
         original = json.loads(complete['response_body'])
-        assert original['prompt_version'] == 'laboratory-page-v22'
+        assert original['prompt_version'] == 'laboratory-page-v23'
         assert original['engine'] == 'strata'
         assert original['model'] == llm['model']
         assert json.loads(original['raw_response_body'])['choices'][0]['finish_reason'] == 'stop'

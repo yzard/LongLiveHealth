@@ -432,7 +432,7 @@ async fn rescan_submits_every_original_page_and_publishes_only_after_a_complete_
                 calls.push(page);
                 if calls.len() == 4 {
                     return axum::Json(super::provider::completion(
-                        json!({"observations": [{"raw_name": "Glucose"}], "warnings": []}),
+                        json!({"page":page,"observations": [{"raw_name": "Glucose"}], "warnings": []}),
                     ));
                 }
                 let mut row = crate::observation_payload();

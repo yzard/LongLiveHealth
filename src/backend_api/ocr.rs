@@ -16,7 +16,7 @@ pub enum PromptVersion {
     V23,
 }
 
-pub const PRODUCTION: PromptVersion = PromptVersion::V22;
+pub const PRODUCTION: PromptVersion = PromptVersion::V23;
 
 impl PromptVersion {
     pub fn id(self) -> &'static str {
