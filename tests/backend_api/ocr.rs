@@ -587,6 +587,15 @@ fn v23_isolates_rows_and_preserves_printed_payload_and_thresholds() {
         serde_json::from_value(first.clone()).unwrap();
     assert_eq!(serde_json::to_value(imported).unwrap(), *first);
     assert!(first.get("ocr_normalization").is_none() && first["metric_id"].is_null());
+    for invalid in [".1", "1.", "1.2.3"] {
+        input["negative_thresholds"][0]["value"] = json!(invalid);
+        let (_, page) = decode_v23(&input, &catalog);
+        assert_eq!(page["observations"][0]["notes"], "Assay note");
+        assert_eq!(
+            page["warnings"][1],
+            "Ignored an invalid negative threshold."
+        );
+    }
 }
 
 #[test]

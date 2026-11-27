@@ -182,6 +182,10 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
         assert_eq!(response["content"], raw["choices"][0]["message"]["content"]);
         assert_eq!(raw["usage"]["completion_tokens"], 37);
         assert_eq!(record["page"], page);
+        assert_eq!(
+            record["report_collection_date"]["date"].as_str(),
+            (page == 1).then_some("2024-05-06")
+        );
         assert!(record["elapsed_ms"].is_u64());
         assert!(record["warnings"].is_array());
         assert_eq!(record["diagnostics"], json!([]));

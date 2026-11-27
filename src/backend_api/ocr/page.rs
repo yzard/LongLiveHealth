@@ -136,14 +136,11 @@ fn date_supported(
 
 impl Threshold {
     fn valid(&self) -> bool {
-        let (whole, fraction) = self
-            .value
-            .split_once('.')
-            .map_or((self.value.as_str(), None), |(a, b)| (a, Some(b)));
-        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         matches!(self.comparator.as_str(), "<" | "<=")
-            && digits(whole)
-            && fraction.is_none_or(digits)
+            && self
+                .value
+                .splitn(2, '.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
             && nonempty(&self.unit, 128)
             && nonempty(&self.quote, 1024)
     }
@@ -193,8 +190,15 @@ fn apply_proposal(
     new_item: Option<[String; 2]>,
     review_note: Option<String>,
 ) {
-    if (metric_id.is_some() && new_item.is_some())
-        || (review_note.is_some() && (metric_id.is_some() || new_item.is_some()))
+    if [
+        metric_id.is_some(),
+        new_item.is_some(),
+        review_note.is_some(),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count()
+        > 1
     {
         item.ocr_mapping_note = Some(REVIEW_PROPOSAL.into());
         return;
@@ -437,22 +441,21 @@ pub(super) fn decode(
         }
     }
     let observations: Vec<_> = rows.into_iter().flatten().collect();
-    let report_date = if page == 1
-        && let Some(first) = collections.first()
-        && page_date.is_some()
-        && observations
-            .iter()
-            .filter_map(|row| row.sampled_at.as_ref())
-            .all(|date| *date == first.date)
-    {
-        Some(ReportCollectionDate {
+    let report_date = collections
+        .first()
+        .filter(|first| {
+            page == 1
+                && page_date.is_some()
+                && observations
+                    .iter()
+                    .filter_map(|row| row.sampled_at.as_ref())
+                    .all(|date| *date == first.date)
+        })
+        .map(|first| ReportCollectionDate {
             date: first.date.clone(),
             source_page: page,
             source_quote: first.quote.clone(),
-        })
-    } else {
-        evidence.report_collection_date.clone()
-    };
+        });
     Some(ExtractedPage {
         report_title: data.report_title,
         source_name: data.source_name,
