@@ -26,12 +26,17 @@ Docker 构建执行 Rust fmt、Clippy、单元和集成测试。`probe-providers
 
 ## 采集日期与复测
 
-行或检验组印有采集日期时，后端核对日期原文。PDF 文字层非空时，页级采集日期的原文还须能在文字层中找到。页面只有一个通过校验的采集日期时，后端用它补全本页缺少日期的结果。首页所有已注明的行日期均与它一致时，它也成为整份报告的采集日期。后续页面没有独立日期时可以沿用它。有多个不同采集日期的页面保留空日期并提示复核。
+行或检验组印有采集日期时，后端核对日期原文。PDF 文字层非空时，页级采集日期的原文还须能在文字层中找到。页面只有一个通过校验的采集日期时，后端用它补全本页缺少日期的结果。首页所有已注明的行日期均与它一致时，它也成为整份报告的采集日期。后续页面没有独立日期时可以沿用它。有多个不同采集日期的页面保留空日期并提示复核。 年份核对只是初筛。例如，原文 `11/24/23` 中的日也是 `24`，因此 2024 年可能通过核对。确定年份仍需查看原件。
 
-`ocr-extract` 使用与后台任务相同的 v23 提示、校验和日期补全逻辑。请用单独的数据目录和仓库外的输出目录运行。每页的评分输入和原始回复写入 `<输出目录>/v23/<文件名（不含扩展名）>/run-1/`。离线评分器也可读取已有的 v22 基线。
+`ocr-extract` 使用与后台任务相同的 v23 提示、校验和日期补全逻辑。命令使用单独数据目录里的 `config.toml` 和内置指标库。每次运行按页顺序向标准输出写入 JSONL，一行包含一页的候选项、诊断和原始回复。请把结果写入仓库外的私有目录。离线评分器也可读取原有的 v22 和 v23 分页文件。
 
 ```bash
-longlivehealth --data-dir /path/to/eval-data ocr-extract --input /path/to/report.pdf --output /path/to/private-results
+umask 077
+out=/path/to/private-results/v23/report-id
+mkdir -p "$out"
+for k in 1 2 3; do
+    longlivehealth --data-dir /path/to/eval-data ocr-extract --input /path/to/report.pdf > "$out/run-$k.jsonl" || exit 1
+done
 ```
 
 2026-10-30 的 Function Health 历史核查中，v3 在四页上遗漏 47 个采集日期，v4 在同四页恢复全部 47 个日期。另一轮 11 页隔离复测的 126 项日期均与报告相符。原件和当时的输出保存在忽略的 `build/ocr/function-date-audit/` 中。这些记录仅描述当时的版本。

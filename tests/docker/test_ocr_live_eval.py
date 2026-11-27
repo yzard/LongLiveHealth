@@ -89,24 +89,30 @@ class ScoringTests(unittest.TestCase):
             for version in ('v22', 'v23'):
                 for run in (1, 2):
                     directory = path / version / 'fixture' / f'run-{run}'
-                    directory.mkdir(parents=True)
-                    data = record(1, [row('A', '2')], version)
-                    (directory / 'page-1.json').write_text(json.dumps(data))
-                    (directory / 'page-1.raw.json').write_text('{}')
                     rows = [dict(row('New', '2'), source=dict(page=3, quote='New 2'))] if version == 'v23' else []
-                    (directory / 'page-3.json').write_text(json.dumps(record(3, rows, version)))
+                    pages = [record(1, [row('A', '2')], version), record(3, rows, version)]
                     if run == 2:
-                        failed = dict(
-                            record(2, [], version),
-                            status='failed',
-                            status_code=422,
-                            finish_reason='length',
-                            diagnostics=[{}],
-                            warnings=['Row 3 could not be read: invalid structure'],
-                            usage=None,
-                            elapsed_ms=150,
-                        )
-                        (directory / 'page-2.json').write_text(json.dumps(failed))
+                        pages.append(dict(
+                            record(2, [], version), status='failed', status_code=422, finish_reason='length',
+                            diagnostics=[{}], warnings=['Row 3 could not be read: invalid structure'],
+                            usage=None, elapsed_ms=150,
+                        ))
+                    if version == 'v22':
+                        directory.mkdir(parents=True)
+                        for data in pages:
+                            (directory / f"page-{data['page']}.json").write_text(json.dumps(data))
+                        (directory / 'page-1.raw.json').write_text('{}')
+                    else:
+                        directory.parent.mkdir(parents=True, exist_ok=True)
+                        with directory.with_suffix('.jsonl').open('w') as stream:
+                            for data in pages:
+                                response = {key: data.pop(key) for key in ('model', 'content', 'prompt_version')}
+                                response['raw_response_body'] = json.dumps(dict(
+                                    choices=[dict(finish_reason=data.pop('finish_reason'))], usage=data.pop('usage'),
+                                ))
+                                if data.pop('status_code') == 422:
+                                    response['error'] = dict(code='invalid_structured_output')
+                                print(json.dumps(dict(data, response=response)), file=stream)
             scores = evaluate(obs, reports, path, {'partial'}, None)
             self.assertEqual(scores['corrections_applied'], 0)
             corrections = path / 'adjudications.json'

@@ -88,8 +88,7 @@ fn loinc_archive_is_read_without_opening_a_database() {
 }
 
 #[tokio::test]
-async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
-    use longlivehealth::cli::run;
+async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_worker() {
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
     let directory = tempfile::tempdir().unwrap();
@@ -142,7 +141,7 @@ async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let config = path.join("evaluation.toml");
+    let config = path.join("config.toml");
     std::fs::write(
         &config,
         crate::configured_template().replace(
@@ -164,58 +163,31 @@ async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
         ]),
     )
     .unwrap();
-    let args = |out: &std::path::Path, selection: &str| {
-        Cli::try_parse_from([
-            "llh",
-            "--data-dir",
-            path.to_str().unwrap(),
-            "ocr-extract",
-            "--config",
-            config.to_str().unwrap(),
-            "--input",
-            input.to_str().unwrap(),
-            "--output",
-            out.to_str().unwrap(),
-            "--pages",
-            selection,
-        ])
-    };
-    let out = path.join("results");
-    assert!(
-        Cli::try_parse_from([
-            "llh",
-            "--data-dir",
-            path.to_str().unwrap(),
-            "ocr-extract",
-            "--input",
-            "a",
-            "--output",
-            "b",
-            "--prompt-version",
-            "v22"
-        ])
-        .is_err()
-    );
-    assert!(args(&out, "3-1").is_err());
-    assert!(run(args(&out, "4").unwrap()).await.is_err());
-    assert!(
-        run(args(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), "1").unwrap())
-            .await
-            .is_err()
-    );
-    run(args(&out, "1-3").unwrap()).await.unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_longlivehealth"))
+        .arg("--data-dir")
+        .arg(path)
+        .args(["ocr-extract", "--input"])
+        .arg(input)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
     assert_eq!(*copies.lock().unwrap(), vec![1, 2, 3]);
-    let run_path = out.join("v23/synthetic/run-1");
-    for page in 1..=3 {
-        let read = |suffix: &str| -> Value {
-            serde_json::from_slice(
-                &std::fs::read(run_path.join(format!("page-{page}{suffix}.json"))).unwrap(),
-            )
-            .unwrap()
-        };
-        let record = read("");
-        assert_eq!(record["model"], "synthetic-provider");
-        assert_eq!(read(".raw")["usage"], record["usage"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 3);
+    for (index, line) in stdout.lines().enumerate() {
+        let page = index + 1;
+        let record: Value = serde_json::from_str(line).unwrap();
+        let response = &record["response"];
+        let raw: Value =
+            serde_json::from_str(response["raw_response_body"].as_str().unwrap()).unwrap();
+        assert_eq!(response["content"], raw["choices"][0]["message"]["content"]);
+        assert_eq!(raw["usage"]["completion_tokens"], 37);
+        assert_eq!(record["page"], page);
+        assert!(record["elapsed_ms"].is_u64());
+        assert!(record["warnings"].is_array());
+        assert_eq!(record["diagnostics"], json!([]));
+        assert!(record["candidates"][0].get("resolved_metric_id").is_some());
         assert_eq!(record["candidates"].as_array().unwrap().len(), 1);
         assert_eq!(
             record["candidates"][0]["sampled_at"].as_str(),
@@ -233,7 +205,7 @@ async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
                 "extracted"
             }
         );
-        assert_eq!(record["finish_reason"], "stop");
+        assert_eq!(raw["choices"][0]["finish_reason"], "stop");
     }
     server.abort();
 }

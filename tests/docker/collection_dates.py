@@ -6,6 +6,7 @@ Only synthetic laboratory data is sent. The service credential stays in TOML.
 
 import argparse
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -43,13 +44,15 @@ def main():
         image.save(source)
         data = directory / 'data'
         data.mkdir(mode=0o700)
-        output = directory / 'results'
-        subprocess.run([
-            args.binary, '--data-dir', data, 'ocr-extract', '--config', args.data_dir.resolve() / 'config.toml',
-            '--input', source, '--output', output,
-        ], check=True)
-        page = json.loads((output / 'v23/synthetic/run-1/page-1.json').read_text())
-    assert page['status_code'] == 200 and page['finish_reason'] == 'stop'
+        config = data / 'config.toml'
+        config.touch(mode=0o600)
+        shutil.copyfile(args.data_dir / 'config.toml', config)
+        output = subprocess.check_output(
+            [args.binary, '--data-dir', data, 'ocr-extract', '--input', source], text=True,
+        )
+        page = json.loads(output)
+    assert page['status'] != 'failed'
+    assert json.loads(page['response']['raw_response_body'])['choices'][0]['finish_reason'] == 'stop'
     actual = {item['raw_name']: item['sampled_at'] for item in page['candidates']}
     expected = {'Potassium': '2026-07-30', 'Sodium': '2026-08-15', 'Calcium': None}
     if actual != expected or len(page['candidates']) != len(expected):

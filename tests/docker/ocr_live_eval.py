@@ -271,6 +271,40 @@ def load_corrections(path: Path | None) -> dict[str, dict]:
     return corrections
 
 
+def run_pages(path: Path):
+    if path.is_dir():
+        for page_file in sorted(path.glob('page-*.json')):
+            if match := PAGE_FILE.fullmatch(page_file.name):
+                yield int(match[1]), read_json(page_file)
+        return
+    with path.open(encoding='utf-8') as lines:
+        for line in lines:
+            data = json.loads(line)
+            response = data['response']
+            if response is None:
+                if data['status'] != 'failed' or not data.get('error'):
+                    raise ValueError(f'Missing response for page {data["page"]}')
+                response = {}
+            try:
+                raw = json.loads(response.get('raw_response_body', ''))
+            except ValueError:
+                raw = {}
+            if not isinstance(raw, dict):
+                raw = {}
+            choices = raw.get('choices')
+            first = choices[0] if isinstance(choices, list) and choices else None
+            data.update(
+                model=raw.get('model') or response.get('model'),
+                prompt_version=response.get('prompt_version', 'laboratory-page-v23'),
+                content=response.get('content'),
+                error=(response.get('error') or {}).get('code', data.get('error')),
+                status_code=None,
+                usage=raw.get('usage'),
+                finish_reason=first.get('finish_reason') if isinstance(first, dict) else None,
+            )
+            yield data['page'], data
+
+
 def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str], corrections: Path | None) -> dict:
     pending = load_corrections(corrections)
     corrections_applied = 0
@@ -298,25 +332,26 @@ def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str], 
         report_scores, overall = {}, defaultdict(Counts)
         for directory in sorted((runs / version).glob('*/run-*')):
             report = directory.parent.name
-            run = directory.name
-            if report not in manifest or not re.fullmatch(r'run-[1-9][0-9]*', run):
+            run = directory.stem if directory.suffix == '.jsonl' else directory.name
+            if report not in manifest or not re.fullmatch(r'run-[1-9][0-9]*', run) or (version == 'v22' and not directory.is_dir()):
                 raise ValueError(f'Unknown report or run: {directory}')
             counts = Counts()
             timings, models, unmatched = [], set(), []
-            for path in sorted(directory.glob('page-*.json')):
-                match = PAGE_FILE.fullmatch(path.name)
-                if not match:
-                    continue
-                page = int(match[1])
-                data = read_json(path)
+            if (version, report, run) in scopes:
+                raise ValueError(f'Duplicate run: {directory}')
+            seen = set()
+            for page, data in run_pages(directory):
                 if (
-                    data['page'] != page
+                    type(page) is not int
+                    or page in seen
+                    or data['page'] != page
                     or not 1 <= page <= manifest[report]
                     or data['prompt_version'] != f'laboratory-page-{version}'
                 ):
-                    raise ValueError(f'Page metadata differs from its path: {path}')
+                    raise ValueError(f'Page metadata differs from its run: {directory}')
+                seen.add(page)
                 if any(row['source']['page'] != page for row in data['candidates']):
-                    raise ValueError(f'Candidate on wrong page: {path}')
+                    raise ValueError(f'Candidate on wrong page: {directory}')
                 timings.append(
                     dict(
                         page=page,
@@ -324,7 +359,8 @@ def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str], 
                         completion_tokens=(data['usage'] or {}).get('completion_tokens'),
                     )
                 )
-                models.add(data['model'])
+                if data['model'] is not None:
+                    models.add(data['model'])
                 for row in counts.add_page(data, by_page[report, page], report not in excluded):
                     unmatched.append(
                         dict(

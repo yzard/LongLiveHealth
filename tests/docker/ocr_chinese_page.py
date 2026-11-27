@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -37,13 +38,13 @@ def render(path: Path, font_path: Path) -> None:
 
 
 def validate(page: dict) -> None:
-    text = page['content'].strip()
+    text = page['response']['content'].strip()
     if text.startswith('```') and text.endswith('```'):
         text = text.removeprefix('```json').removeprefix('```').removesuffix('```').strip()
     raw = json.loads(text)
     candidates = page['candidates']
     printed = raw['observations']
-    if page['status_code'] != 200 or len(printed) != len(ROWS) or len(candidates) != len(ROWS):
+    if page['status'] == 'failed' or len(printed) != len(ROWS) or len(candidates) != len(ROWS):
         raise ValueError('Expected four decoded Chinese result rows')
     if {entry['date'] for entry in raw['collection_dates']} != {DATE} or page['report_collection_date']['date'] != DATE:
         raise ValueError('Expected the specimen collection date from the printed header')
@@ -86,24 +87,14 @@ def main() -> None:
         render(image, font)
         data = directory / 'data'
         data.mkdir(mode=0o700)
-        subprocess.run(
-            [
-                args.binary,
-                '--data-dir',
-                data,
-                'ocr-extract',
-                '--config',
-                args.data_dir.resolve() / 'config.toml',
-                '--input',
-                image,
-                '--pages',
-                '1',
-                '--output',
-                directory / 'results',
-            ],
-            check=True,
+        config = data / 'config.toml'
+        config.touch(mode=0o600)
+        shutil.copyfile(args.data_dir / 'config.toml', config)
+        output = subprocess.check_output(
+            [args.binary, '--data-dir', data, 'ocr-extract', '--input', image], text=True,
         )
-        validate(json.loads((directory / 'results/v23/synthetic/run-1/page-1.json').read_text()))
+        page = json.loads(output)
+        validate(page)
     print('Synthetic Chinese OCR gate passed.')
 
 
