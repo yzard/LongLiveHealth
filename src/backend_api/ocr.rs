@@ -30,7 +30,6 @@ pub(crate) struct ExtractedPage {
 pub struct MetricCatalog {
     pub metrics: Vec<LlhBloodTestItem>,
     pub loinc_codes: BTreeMap<String, BTreeSet<String>>,
-    pub browse_metric_index: BTreeMap<String, BTreeSet<String>>,
     pub printed_aliases: BTreeMap<String, String>,
 }
 
@@ -94,42 +93,9 @@ pub(crate) async fn database_metrics(
             );
         }
     }
-    let mut browse_metric_index = BTreeMap::<String, BTreeSet<String>>::new();
-    let catalog = crate::browse_catalog::get(database, user_id).await?;
-    for entry in catalog["entries"].as_array().ok_or(AppError::Internal)? {
-        let name = entry["title"].as_str().ok_or(AppError::Internal)?;
-        let codes = browse_metric_index.entry(name.to_owned()).or_default();
-        let definition = &entry["definition"];
-        codes.extend(
-            definition["loinc_codes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned),
-        );
-        codes.extend(
-            definition["loinc"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|loinc| loinc["code"].as_str())
-                .map(str::to_owned),
-        );
-        if let Some(id) = definition["metric_id"].as_str() {
-            codes.extend(loinc_codes.get(id).into_iter().flatten().cloned());
-            codes.extend(
-                crate::laboratory::LOINC_METRICS
-                    .iter()
-                    .filter(|&&(_, metric)| metric == id)
-                    .map(|&(code, _)| code.to_owned()),
-            );
-        }
-    }
     Ok(Arc::new(MetricCatalog {
         metrics: metrics.into_values().collect(),
         loinc_codes,
-        browse_metric_index,
         printed_aliases,
     }))
 }
@@ -267,12 +233,10 @@ pub fn prepare_messages(
     let evidence = json!({
         "page": page,
         "text_layer": text_layer,
-        "report_collection_date": evidence.report_collection_date,
         "printed_loinc_names": printed_loinc_names,
         "catalog_loinc_names": catalog_loinc_names,
         "source_qualified_aliases": crate::laboratory_names::SOURCE_QUALIFIED_ALIASES,
         "laboratory_metric_catalog": laboratory_metric_catalog,
-        "browse_metric_index": catalog.browse_metric_index,
     });
     Ok(json!([
         {"role":"system","content":page::SYSTEM_PROMPT.as_str()},

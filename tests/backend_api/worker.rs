@@ -32,10 +32,7 @@ async fn new_submitted_metric_and_loinc_are_used_for_rescans_and_first_imports()
                     .find(|entry| entry[1] == "pH of Urine")
                     .cloned();
                 if let Some(metric) = metric.as_ref() {
-                    assert_eq!(
-                        evidence["browse_metric_index"][metric[1].as_str().unwrap()],
-                        json!(["50560-2"])
-                    );
+                    assert_eq!(metric[4], json!(["50560-2"]));
                     assert!(
                         request["messages"][1]["content"][1]["image_url"]["url"]
                             .as_str()

@@ -111,10 +111,8 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
                         .unwrap()
                         .contains("laboratory-page-v23")
                 );
-                assert_eq!(
-                    evidence["report_collection_date"]["date"].as_str(),
-                    (page > 1).then_some("2024-05-06")
-                );
+                assert!(evidence.get("report_collection_date").is_none());
+                assert!(evidence.get("browse_metric_index").is_none());
                 received.lock().unwrap().push(page);
                 let row = super::ocr::v23_row();
                 let mut admin = row.clone();
