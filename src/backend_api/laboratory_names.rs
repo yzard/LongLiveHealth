@@ -1,5 +1,11 @@
 //! Explicit report-name aliases. Never use fuzzy matching or remove specimen qualifiers.
 
+pub(crate) const EQUIVALENT_NAMES: &[(&str, &str)] = &[
+    ("bilirubindirect", "directbilirubin"),
+    ("mdrdegfr", "egfrhistoricalmdrd"),
+    ("urineph", "phofurine"),
+];
+
 // These labels need the specimen or property carried by a compatible LOINC.
 pub(crate) const CODE_QUALIFIED_ALIASES: &[(&str, &str)] = &[
     ("lymphocyte_percent", "lymphocytes"),

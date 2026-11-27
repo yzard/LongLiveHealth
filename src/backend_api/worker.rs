@@ -346,7 +346,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         let _guard = state.file_mutation.lock().await;
         state
             .database
-            .autofill_leased_identity(
+            .autofill_report_identity(
                 &job.user_id,
                 &job.file_id,
                 identity.0,

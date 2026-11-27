@@ -710,15 +710,9 @@ pub(crate) fn name_identifies_target(
     let same_name = |name: &str| {
         let target = crate::laboratory_names::key(name);
         key == target
-            || matches!(
-                (key.as_str(), target.as_str()),
-                ("bilirubindirect", "directbilirubin")
-                    | ("directbilirubin", "bilirubindirect")
-                    | ("mdrdegfr", "egfrhistoricalmdrd")
-                    | ("egfrhistoricalmdrd", "mdrdegfr")
-                    | ("urineph", "phofurine")
-                    | ("phofurine", "urineph")
-            )
+            || crate::laboratory_names::EQUIVALENT_NAMES
+                .iter()
+                .any(|&(a, b)| (key == a && target == b) || (key == b && target == a))
     };
     infer_metric(printed_name, None).is_some_and(|named| Some(named) == target)
         || builtin.is_some_and(|item| same_name(item.metric_id))

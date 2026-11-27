@@ -78,6 +78,8 @@ async fn browse_uses_confirmed_loinc_link_for_compatible_older_submissions() {
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -225,6 +227,8 @@ async fn renamed_report_metrics_are_suggested_by_loinc_or_original_identity_and_
                     ),
                 ],
             ),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -271,6 +275,8 @@ async fn renamed_report_metrics_are_suggested_by_loinc_or_original_identity_and_
                     .unwrap(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -385,6 +391,8 @@ async fn conflicting_history_units_disable_the_chart_and_list_all_reported_units
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await;
         if index >= 4 {
@@ -441,6 +449,8 @@ async fn metric_history_preserves_three_sources_normalizes_and_isolates_users() 
                         },
                     ],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -564,6 +574,8 @@ async fn report_source_rejects_empty_or_reserved_names_without_changing_revision
                     observations: vec![],
                     context: Some(serde_json::from_value(json!({"source_name":name})).unwrap()),
                 },
+                false,
+                None,
             )
             .await;
         assert!(matches!(
@@ -607,6 +619,8 @@ async fn quantity_glucose_and_clinical_component_share_report_units_and_dates() 
                     payload,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -660,6 +674,8 @@ async fn quantity_glucose_and_clinical_component_share_report_units_and_dates() 
                     serde_json::from_value(json!({"source_name":"Renamed Clinic"})).unwrap(),
                 ),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1092,6 +1108,8 @@ async fn report_aliases_share_history_and_browse_without_rewriting_stored_eviden
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -1158,6 +1176,8 @@ async fn browse_unifies_sodium_sources_and_excludes_workflow_fields() {
                     payload,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1286,6 +1306,8 @@ async fn report_history_keeps_undated_and_non_numeric_results() {
                     })
                     .collect(),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1345,6 +1367,8 @@ async fn every_function_health_marker_is_available_in_browse_after_submission() 
                 context: None,
                 observations,
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1405,6 +1429,8 @@ async fn pdf_lab_codes_and_names_share_history_without_rewriting_evidence() {
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -1508,6 +1534,8 @@ async fn browse_keeps_submitted_unmapped_results_searchable_with_original_histor
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -1605,6 +1633,8 @@ async fn browse_hides_drafts_but_reports_keep_review_issues() {
                 context: None,
                 observations: items,
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1681,6 +1711,8 @@ async fn browse_hides_drafts_but_reports_keep_review_issues() {
                     payload: payload.clone(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1723,6 +1755,8 @@ async fn browse_hides_drafts_but_reports_keep_review_issues() {
                     payload,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1850,6 +1884,8 @@ async fn browse_unifies_total_vitamin_d_without_combining_its_fractions() {
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -2098,6 +2134,8 @@ async fn blood_count_aliases_join_pdf_and_clinical_history() {
                 context: None,
                 observations,
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2199,6 +2237,8 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
                     payload: payload.clone(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2300,6 +2340,8 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
                     payload: payload.clone(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2330,6 +2372,8 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
         .submit_report_changes(
             &alice.user_id,
             update(ReportResultStatus::Pending, 3, conflict.clone()),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2338,6 +2382,8 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
         .submit_report_changes(
             &alice.user_id,
             update(ReportResultStatus::Submitted, 4, conflict),
+            false,
+            None,
         )
         .await
         .unwrap_err();
@@ -2370,6 +2416,8 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
         .submit_report_changes(
             &alice.user_id,
             update(ReportResultStatus::Submitted, 4, payload.clone()),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2401,6 +2449,8 @@ async fn rename_and_review_link_pdf_to_apple_metric_without_changing_identity() 
                     payload,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2449,6 +2499,8 @@ async fn rename_updates_saved_pending_title_and_preserves_unsaved_pdf_title() {
                 })
                 .collect(),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2559,6 +2611,8 @@ async fn lab_charts_keep_closed_ranges_and_binary_states_distinct() {
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();

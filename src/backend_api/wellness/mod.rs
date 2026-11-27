@@ -128,10 +128,8 @@ impl Database {
             metrics.push(metric);
         }
         let coverage = self.health_coverage(user).await?;
-        let current = self.data_revision(user).await?;
-        if current != revision {
-            return Err(AppError::Conflict("Archive changed; refresh the day view"));
-        }
+        self.require_revision(user, revision, "Archive changed; refresh the day view")
+            .await?;
         Ok(
             json!({"date":request.date,"timezone":request.timezone,"data_revision":revision,
             "algorithm_version":VERSION,"computed_at":now()?,"metrics":metrics,"coverage":coverage["coverage"],

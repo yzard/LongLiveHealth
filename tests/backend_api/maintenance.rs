@@ -23,6 +23,8 @@ async fn export_contains_raw_and_revisions_without_credentials_and_delete_cleans
                     payload: crate::observation_payload(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -366,17 +368,18 @@ async fn additional_sources(state: &longlivehealth::app::AppState, user: &str) {
         "record_id":uuid::Uuid::new_v4(),"version":1,"batch_id":uuid::Uuid::new_v4(),"at":100,"timezone":"UTC",
         "entry":{"kind":"body","content":{"weight_kg":70,"body_fat_percent":null,"waist_cm":null,"note":"synthetic"}}
     })).unwrap()).await.unwrap();
-    state.database.import_gpx(user, longlivehealth::wellness::import::XmlImportRequest {
+    state.database.import_xml(user, longlivehealth::wellness::import::XmlImportRequest {
         filename:"synthetic.gpx".into(), xml:r#"<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg><trkpt lat="0" lon="0"><time>2026-01-01T00:00:00Z</time></trkpt><trkpt lat="0" lon="0.001"><time>2026-01-01T00:01:00Z</time></trkpt></trkseg></trk></gpx>"#.into()
-    }).await.unwrap();
+    }, longlivehealth::wellness::import::parse).await.unwrap();
     state
         .database
-        .import_tcx(
+        .import_xml(
             user,
             longlivehealth::wellness::import::XmlImportRequest {
                 filename: "indoor.tcx".into(),
                 xml: super::wellness::tcx_fixture(),
             },
+            longlivehealth::wellness::import::parse_tcx,
         )
         .await
         .unwrap();

@@ -57,6 +57,18 @@ pub(crate) async fn read_data_revision<'a>(
         .await?)
 }
 
+pub(crate) async fn require_revision_in(
+    connection: &mut sqlx::SqliteConnection,
+    user: &str,
+    expected: i64,
+    conflict: &'static str,
+) -> Result<(), AppError> {
+    if read_data_revision(connection, user).await? != Some(expected) {
+        return Err(AppError::Conflict(conflict));
+    }
+    Ok(())
+}
+
 async fn stored_version(path: &Path) -> Result<i64, AppError> {
     use sqlx::Connection;
     if !tokio::fs::try_exists(path).await? {

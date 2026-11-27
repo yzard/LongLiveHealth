@@ -1,7 +1,7 @@
 use crate::{
     app::AppState,
     authentication::{digest, now},
-    database::{Database, queries, read_data_revision},
+    database::{Database, queries, read_data_revision, require_revision_in},
     error::AppError,
     health::AggregateRequest,
     laboratory::normalized,
@@ -291,12 +291,13 @@ async fn enqueue_snapshot(
             return Ok(None);
         }
     }
-    let current: Option<i64> = read_data_revision(&mut *transaction, user_id).await?;
-    if current != Some(revision) {
-        return Err(AppError::Conflict(
-            "Data changed while preparing analysis; retry",
-        ));
-    }
+    require_revision_in(
+        &mut transaction,
+        user_id,
+        revision,
+        "Data changed while preparing analysis; retry",
+    )
+    .await?;
     let existing: Option<String> = sqlx::query_scalar(queries::ANALYSIS_BY_DIGEST)
         .bind(user_id)
         .bind(&input_digest)

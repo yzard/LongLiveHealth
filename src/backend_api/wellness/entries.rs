@@ -414,10 +414,24 @@ impl Database {
         &self,
         user: &str,
         batch_id: String,
-        record: HealthRecordInput,
+        record_id: String,
+        kind: String,
+        version: i64,
+        entry: Option<(i64, Value)>,
     ) -> Result<Value, AppError> {
         let connection_id = self.manual_connection(user).await?;
-        let record_id = record.record_id.clone();
+        let deleted = entry.is_none();
+        let (at, payload) = entry.unwrap_or_else(|| (0, json!({})));
+        let record = HealthRecordInput {
+            record_id: record_id.clone(),
+            source_id: "longlivehealth".into(),
+            record_type: kind,
+            start_at: at,
+            end_at: at,
+            version,
+            deleted,
+            payload,
+        };
         let result = self
             .sync_observed_record(user, connection_id, batch_id, record)
             .await?;
@@ -478,36 +492,14 @@ impl Database {
         self.sync_manual_entry(
             user,
             request.batch_id,
-            HealthRecordInput {
-                record_id: request.record_id,
-                source_id: "longlivehealth".into(),
-                record_type: kind.into(),
-                start_at: request.at,
-                end_at: request.at,
-                version: request.version,
-                deleted: false,
-                payload,
-            },
+            request.record_id,
+            kind.into(),
+            request.version,
+            Some((request.at, payload)),
         )
         .await
     }
-    pub async fn list_wellness_entries(
-        &self,
-        user: &str,
-        request: ListRequest,
-    ) -> Result<Value, AppError> {
-        let entries = self
-            .wellness_entries(
-                user,
-                request.start_at,
-                request.end_at,
-                request.kind.as_deref(),
-            )
-            .await?;
-        Ok(json!({"entries":entries,"missing_is_zero":false}))
-    }
-
-    pub(super) async fn wellness_entries(
+    pub async fn wellness_entries(
         &self,
         user: &str,
         start_at: i64,
@@ -562,16 +554,10 @@ impl Database {
         self.sync_manual_entry(
             user,
             request.batch_id,
-            HealthRecordInput {
-                record_id: request.record_id,
-                source_id: "longlivehealth".into(),
-                record_type: request.kind,
-                start_at: 0,
-                end_at: 0,
-                version: request.version,
-                deleted: true,
-                payload: json!({}),
-            },
+            request.record_id,
+            request.kind,
+            request.version,
+            None,
         )
         .await
     }

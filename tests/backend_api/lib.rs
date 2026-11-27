@@ -78,6 +78,8 @@ pub async fn submit(state: &AppState, user_id: &str, report_id: &str) -> String 
                     payload: observation_payload(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();

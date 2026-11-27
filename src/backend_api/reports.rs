@@ -713,13 +713,8 @@ fn report_name_matches(
             .get(id)
             .map(|entry| &entry.printed_name),
     );
-    if crate::laboratory::name_identifies_target(&payload.raw_name, id, item, aliases) {
-        return true;
-    }
-    // Ignore the selected ID when evaluating source- and section-qualified printed names.
-    let mut evidence = payload.clone();
-    evidence.metric_id = None;
-    crate::laboratory::resolved_report_metric(&evidence, source) == Some(id)
+    crate::laboratory::name_identifies_target(&payload.raw_name, id, item, aliases)
+        || crate::laboratory::resolved_report_metric(payload, source) == Some(id)
 }
 
 fn resolve_report_mapping<'a>(
@@ -1140,16 +1135,6 @@ impl Database {
         report_id: &str,
         title: Option<String>,
         source: Option<String>,
-    ) -> Result<(), AppError> {
-        self.autofill_leased_identity(user_id, report_id, title, source, None)
-            .await
-    }
-    pub(crate) async fn autofill_leased_identity(
-        &self,
-        user_id: &str,
-        report_id: &str,
-        title: Option<String>,
-        source: Option<String>,
         lease: Option<&crate::jobs::ClaimedJob>,
     ) -> Result<(), AppError> {
         if title.is_none() && source.is_none() {
@@ -1171,7 +1156,7 @@ impl Database {
                 return Ok(());
             }
             match self
-                .submit_report_changes_with_analysis(
+                .submit_report_changes(
                     user_id,
                     ReportSubmission {
                         report_id: report_id.into(),
@@ -1192,15 +1177,6 @@ impl Database {
         Err(AppError::Conflict("Report changed during automatic naming"))
     }
     pub async fn submit_report_changes(
-        &self,
-        user_id: &str,
-        request: ReportSubmission,
-    ) -> Result<Value, AppError> {
-        self.submit_report_changes_with_analysis(user_id, request, false, None)
-            .await
-    }
-
-    pub(crate) async fn submit_report_changes_with_analysis(
         &self,
         user_id: &str,
         request: ReportSubmission,
@@ -2170,7 +2146,7 @@ mod tests {
             .unwrap()
         };
         let failed = database
-            .submit_report_changes(&user.user_id, request())
+            .submit_report_changes(&user.user_id, request(), false, None)
             .await;
         drop(release);
         for task in tasks {
@@ -2182,7 +2158,7 @@ mod tests {
         assert_eq!(after_failure["observations"], json!([]));
 
         let saved = database
-            .submit_report_changes(&user.user_id, request())
+            .submit_report_changes(&user.user_id, request(), false, None)
             .await
             .unwrap();
         assert_eq!(saved["report"]["revision"], 2);

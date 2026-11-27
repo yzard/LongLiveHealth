@@ -187,6 +187,8 @@ async fn report_source_groups_originals_and_source_changes_preserve_bytes() {
                     context: Some(serde_json::from_value(json!({"source_name":source})).unwrap()),
                     observations: vec![],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();

@@ -457,7 +457,7 @@ async fn partial_review_history_and_conflicts_are_transactional() {
     };
     state
         .database
-        .submit_report_changes(&alice.user_id, request)
+        .submit_report_changes(&alice.user_id, request, false, None)
         .await
         .unwrap();
     assert_eq!(
@@ -497,6 +497,8 @@ async fn partial_review_history_and_conflicts_are_transactional() {
                     payload: edited,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -519,7 +521,9 @@ async fn partial_review_history_and_conflicts_are_transactional() {
                     expected_revision: 2,
                     context: None,
                     observations: vec![]
-                }
+                },
+                false,
+                None
             )
             .await
             .is_err()
@@ -646,6 +650,8 @@ async fn submitted_units_share_scale_and_unknown_values_report_specific_reasons(
                 context: None,
                 observations,
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -693,6 +699,7 @@ async fn ocr_identity_autofills_and_relocates_without_overwriting_user_edits() {
             &report,
             Some("Annual laboratory report".into()),
             Some("Function Health".into()),
+            None,
         )
         .await
         .unwrap();
@@ -721,6 +728,8 @@ async fn ocr_identity_autofills_and_relocates_without_overwriting_user_edits() {
                 ),
                 observations: vec![],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -731,6 +740,7 @@ async fn ocr_identity_autofills_and_relocates_without_overwriting_user_edits() {
             &report,
             Some("Retry title".into()),
             Some("Other Clinic".into()),
+            None,
         )
         .await
         .unwrap();
@@ -740,7 +750,7 @@ async fn ocr_identity_autofills_and_relocates_without_overwriting_user_edits() {
     assert!(
         state
             .database
-            .autofill_report_identity("different-user", &report, Some("Other".into()), None)
+            .autofill_report_identity("different-user", &report, Some("Other".into()), None, None)
             .await
             .is_err()
     );
@@ -791,6 +801,8 @@ async fn reviewing_moves_rows_between_sqlite_databases_and_updates_browse_histor
                     payload: observation_payload(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -835,14 +847,14 @@ async fn reviewing_moves_rows_between_sqlite_databases_and_updates_browse_histor
         assert!(
             state
                 .database
-                .submit_report_changes(&user.user_id, request(revision + 10))
+                .submit_report_changes(&user.user_id, request(revision + 10), false, None)
                 .await
                 .is_err()
         );
         assert_eq!(observation_counts(directory.path()).await, before);
         document = state
             .database
-            .submit_report_changes(&user.user_id, request(revision))
+            .submit_report_changes(&user.user_id, request(revision), false, None)
             .await
             .unwrap();
         assert_eq!(observation_counts(directory.path()).await, counts);
@@ -897,6 +909,8 @@ async fn deleting_report_removes_official_and_draft_results() {
                     })
                     .collect(),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1088,6 +1102,8 @@ async fn rescan_clears_all_results_and_rejects_stale_or_active_requests() {
                     payload: observation_payload(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1125,7 +1141,7 @@ async fn rescan_clears_all_results_and_rejects_stale_or_active_requests() {
     assert!(matches!(
         state
             .database
-            .submit_report_changes(&alice.user_id, edit)
+            .submit_report_changes(&alice.user_id, edit, false, None)
             .await,
         Err(longlivehealth::error::AppError::Conflict(_))
     ));
@@ -1204,6 +1220,8 @@ async fn stored_results_display_loinc_long_common_name_without_remapping() {
                     })
                     .collect(),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1299,6 +1317,8 @@ async fn report_rows_explain_browse_blockers_and_distinguish_chart_only_issues()
                 })
                 .collect(),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1383,6 +1403,8 @@ async fn report_rows_explain_browse_blockers_and_distinguish_chart_only_issues()
                     payload: corrected,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1435,6 +1457,8 @@ async fn saving_mappings_keeps_ocr_evidence_and_rechecks_independent_report_issu
                 })
                 .collect(),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1478,6 +1502,8 @@ async fn saving_mappings_keeps_ocr_evidence_and_rechecks_independent_report_issu
                         payload,
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -1546,6 +1572,8 @@ async fn report_summaries_use_collection_evidence_for_the_date_column() {
                 context: None,
                 observations,
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1623,6 +1651,8 @@ async fn review_creates_an_owned_metric_and_links_its_submitted_browse_history()
                     payload: payload.clone(),
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1648,7 +1678,7 @@ async fn review_creates_an_owned_metric_and_links_its_submitted_browse_history()
     assert!(
         state
             .database
-            .submit_report_changes(&user.user_id, request(2))
+            .submit_report_changes(&user.user_id, request(2), false, None)
             .await
             .is_err()
     );
@@ -1662,7 +1692,7 @@ async fn review_creates_an_owned_metric_and_links_its_submitted_browse_history()
     );
     let saved = state
         .database
-        .submit_report_changes(&user.user_id, request(1))
+        .submit_report_changes(&user.user_id, request(1), false, None)
         .await
         .unwrap();
     let id = saved["created_metric"]["metric_id"].as_str().unwrap();
@@ -1715,6 +1745,8 @@ async fn mark_as_new_replaces_a_legacy_submitted_display_identity_with_a_persist
                     payload,
                 }],
             },
+            false,
+            None,
         )
     };
     let mut payload = observation_payload();
@@ -1805,6 +1837,8 @@ async fn edited_draft_can_submit_directly_after_mapping_issues_are_fixed() {
         .submit_report_changes(
             &user.user_id,
             request(1, None, ReportResultStatus::Pending, payload.clone()),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1828,6 +1862,8 @@ async fn edited_draft_can_submit_directly_after_mapping_issues_are_fixed() {
                 ReportResultStatus::Pending,
                 payload.clone(),
             ),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1858,7 +1894,9 @@ async fn edited_draft_can_submit_directly_after_mapping_issues_are_fixed() {
                     Some(wrong),
                     ReportResultStatus::Submitted,
                     payload.clone()
-                )
+                ),
+                false,
+                None
             )
             .await
             .is_err()
@@ -1879,6 +1917,8 @@ async fn edited_draft_can_submit_directly_after_mapping_issues_are_fixed() {
         .submit_report_changes(
             &user.user_id,
             request(3, Some(wrong), ReportResultStatus::Submitted, payload),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1928,6 +1968,8 @@ async fn explicitly_unmapped_manual_result_can_only_be_saved_pending() {
                     payload: payload.clone(),
                 }],
             },
+            false,
+            None,
         )
     };
     assert!(matches!(
@@ -1978,6 +2020,8 @@ async fn a_saved_new_metric_can_submit_a_qualitative_result_with_a_compatible_un
         .submit_report_changes(
             &user.user_id,
             request(1, None, ReportResultStatus::Pending, payload.clone()),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1999,7 +2043,9 @@ async fn a_saved_new_metric_can_submit_a_qualitative_result_with_a_compatible_un
                     Some(wrong),
                     ReportResultStatus::Submitted,
                     payload.clone()
-                )
+                ),
+                false,
+                None
             )
             .await
             .is_err()
@@ -2023,6 +2069,8 @@ async fn a_saved_new_metric_can_submit_a_qualitative_result_with_a_compatible_un
         .submit_report_changes(
             &user.user_id,
             request(2, Some(wrong), ReportResultStatus::Pending, payload.clone()),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2035,6 +2083,8 @@ async fn a_saved_new_metric_can_submit_a_qualitative_result_with_a_compatible_un
         .submit_report_changes(
             &user.user_id,
             request(3, Some(pending), ReportResultStatus::Submitted, payload),
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -2092,6 +2142,8 @@ async fn submitting_multiple_new_results_creates_each_distinct_saved_definition_
                 context: None,
                 observations,
             },
+            false,
+            None,
         )
     };
     let draft = save(1, observations).await.unwrap();

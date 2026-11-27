@@ -134,21 +134,7 @@ fn distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     2.0 * 6371008.8 * a.clamp(0.0, 1.0).sqrt().asin()
 }
 impl Database {
-    pub async fn import_gpx(
-        &self,
-        user: &str,
-        request: XmlImportRequest,
-    ) -> Result<Value, AppError> {
-        self.import_xml(user, request, parse).await
-    }
-    pub async fn import_tcx(
-        &self,
-        user: &str,
-        request: XmlImportRequest,
-    ) -> Result<Value, AppError> {
-        self.import_xml(user, request, parse_tcx).await
-    }
-    pub(crate) async fn import_xml(
+    pub async fn import_xml(
         &self,
         user: &str,
         request: XmlImportRequest,

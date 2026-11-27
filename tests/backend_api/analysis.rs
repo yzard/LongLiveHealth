@@ -67,6 +67,8 @@ async fn analysis_uses_submitted_snapshot_and_becomes_stale_after_correction() {
                     payload: changed,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();

@@ -78,10 +78,7 @@ pub fn router(upload_limit: usize) -> Router<AppState> {
             "/api/v1/wellness/entries/save",
             post(wellness_entry_save).layer(DefaultBodyLimit::max(256 * 1024)),
         )
-        .route(
-            "/api/v1/wellness/entries/list",
-            post(database_read!(list_wellness_entries)),
-        )
+        .route("/api/v1/wellness/entries/list", post(wellness_entry_list))
         .route(
             "/api/v1/wellness/entries/delete",
             post(wellness_entry_delete),
@@ -250,7 +247,7 @@ async fn submit_report(
     let _guard = state.file_mutation.lock().await;
     let response = state
         .database
-        .submit_report_changes_with_analysis(
+        .submit_report_changes(
             &current.user.user_id,
             request,
             state.config.analysis_enabled,
@@ -780,6 +777,23 @@ async fn wellness_sources(
             .wellness_sources(&current.user.user_id)
             .await?,
     ))
+}
+
+async fn wellness_entry_list(
+    State(state): State<AppState>,
+    current: CurrentUser,
+    Json(request): Json<crate::wellness::entries::ListRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let entries = state
+        .database
+        .wellness_entries(
+            &current.user.user_id,
+            request.start_at,
+            request.end_at,
+            request.kind.as_deref(),
+        )
+        .await?;
+    Ok(Json(json!({"entries":entries,"missing_is_zero":false})))
 }
 
 async fn wellness_entry_save(

@@ -132,7 +132,7 @@ async fn daily_view_validates_dates_priorities_and_user_boundaries() {
 
 #[tokio::test]
 async fn manual_entries_round_trip_revise_isolate_and_delete() {
-    use longlivehealth::wellness::entries::{DeleteRequest, ListRequest, SaveRequest};
+    use longlivehealth::wellness::entries::{DeleteRequest, SaveRequest};
     let (_directory, state) = crate::fixture().await;
     let alice = crate::add_user(&state, "manual-alice").await;
     let bob = crate::add_user(&state, "manual-bob").await;
@@ -152,31 +152,21 @@ async fn manual_entries_round_trip_revise_isolate_and_delete() {
             .unwrap()["sync"]["replayed"],
         true
     );
-    let list = || ListRequest {
-        start_at: 0,
-        end_at: 200,
-        kind: None,
-    };
     let stored = state
         .database
-        .list_wellness_entries(&alice.user_id, list())
+        .wellness_entries(&alice.user_id, 0, 200, None)
         .await
         .unwrap();
+    assert_eq!(stored[0]["calculation"]["session_load_au"], 270.0);
     assert_eq!(
-        stored["entries"][0]["calculation"]["session_load_au"],
-        270.0
-    );
-    assert_eq!(
-        stored["entries"][0]["calculation"]["external_volume_kg_repetitions_by_exercise"]["Squat"],
+        stored[0]["calculation"]["external_volume_kg_repetitions_by_exercise"]["Squat"],
         300.0
     );
     assert!(
         state
             .database
-            .list_wellness_entries(&bob.user_id, list())
+            .wellness_entries(&bob.user_id, 0, 200, None)
             .await
-            .unwrap()["entries"]
-            .as_array()
             .unwrap()
             .is_empty()
     );
@@ -192,9 +182,9 @@ async fn manual_entries_round_trip_revise_isolate_and_delete() {
     assert_eq!(
         state
             .database
-            .list_wellness_entries(&alice.user_id, list())
+            .wellness_entries(&alice.user_id, 0, 200, None)
             .await
-            .unwrap()["entries"][0]["calculation"]["session_load_au"],
+            .unwrap()[0]["calculation"]["session_load_au"],
         360.0
     );
     state
@@ -213,10 +203,8 @@ async fn manual_entries_round_trip_revise_isolate_and_delete() {
     assert!(
         state
             .database
-            .list_wellness_entries(&alice.user_id, list())
+            .wellness_entries(&alice.user_id, 0, 200, None)
             .await
-            .unwrap()["entries"]
-            .as_array()
             .unwrap()
             .is_empty()
     );
@@ -233,10 +221,8 @@ async fn manual_entries_round_trip_revise_isolate_and_delete() {
     assert!(
         state
             .database
-            .list_wellness_entries(&alice.user_id, list())
+            .wellness_entries(&alice.user_id, 0, 200, None)
             .await
-            .unwrap()["entries"]
-            .as_array()
             .unwrap()
             .is_empty()
     );
@@ -469,6 +455,8 @@ async fn clinical_model_requires_complete_reviewed_collection_and_explicit_resea
                 context: None,
                 observations,
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -497,13 +485,21 @@ async fn gpx_deduplicates_renamed_files_isolates_users_and_deletes_originals() {
     };
     let first = state
         .database
-        .import_gpx(&user.user_id, request("original.gpx"))
+        .import_xml(
+            &user.user_id,
+            request("original.gpx"),
+            longlivehealth::wellness::import::parse,
+        )
         .await
         .unwrap();
     assert_eq!(
         state
             .database
-            .import_gpx(&user.user_id, request("renamed.gpx"))
+            .import_xml(
+                &user.user_id,
+                request("renamed.gpx"),
+                longlivehealth::wellness::import::parse
+            )
             .await
             .unwrap()["duplicate"],
         true
@@ -566,7 +562,11 @@ async fn gpx_deduplicates_renamed_files_isolates_users_and_deletes_originals() {
     assert!(
         state
             .database
-            .import_gpx(&user.user_id, request("original.gpx"))
+            .import_xml(
+                &user.user_id,
+                request("original.gpx"),
+                longlivehealth::wellness::import::parse
+            )
             .await
             .is_err()
     );
@@ -972,12 +972,13 @@ async fn tcx_keeps_indoor_points_source_timer_and_original_through_archive_lifec
     let user = crate::add_user(&state, "tcx-user").await;
     let imported = state
         .database
-        .import_tcx(
+        .import_xml(
             &user.user_id,
             XmlImportRequest {
                 filename: "indoor.tcx".into(),
                 xml,
             },
+            longlivehealth::wellness::import::parse_tcx,
         )
         .await
         .unwrap();
@@ -1207,17 +1208,10 @@ async fn sleep_correction_and_training_declaration_follow_manual_revision_lifecy
             .unwrap();
         let records = state
             .database
-            .list_wellness_entries(
-                &user.user_id,
-                longlivehealth::wellness::entries::ListRequest {
-                    start_at: 0,
-                    end_at: 2000,
-                    kind: Some(kind.into()),
-                },
-            )
+            .wellness_entries(&user.user_id, 0, 2000, Some(kind))
             .await
             .unwrap();
-        assert_eq!(records["entries"][0]["entry"]["content"], content);
+        assert_eq!(records[0]["entry"]["content"], content);
         state
             .database
             .delete_wellness_entry(
@@ -1231,20 +1225,13 @@ async fn sleep_correction_and_training_declaration_follow_manual_revision_lifecy
             )
             .await
             .unwrap();
-        assert_eq!(
+        assert!(
             state
                 .database
-                .list_wellness_entries(
-                    &user.user_id,
-                    longlivehealth::wellness::entries::ListRequest {
-                        start_at: 0,
-                        end_at: 2000,
-                        kind: Some(kind.into())
-                    }
-                )
+                .wellness_entries(&user.user_id, 0, 2000, Some(kind))
                 .await
-                .unwrap()["entries"],
-            json!([])
+                .unwrap()
+                .is_empty()
         );
     }
 }
@@ -1314,7 +1301,7 @@ async fn training_protocol_rejects_inconsistent_times_and_preserves_answer_delay
 #[tokio::test]
 async fn exercise_library_is_owned_versioned_and_plans_never_become_completed_load() {
     use longlivehealth::wellness::{
-        entries::{DeleteRequest, Entry, ListRequest, SaveRequest},
+        entries::{DeleteRequest, Entry, SaveRequest},
         planning::LibraryRequest,
     };
     let (_directory, state) = crate::fixture().await;
@@ -1368,23 +1355,11 @@ async fn exercise_library_is_owned_versioned_and_plans_never_become_completed_lo
         .unwrap();
     let list = state
         .database
-        .list_wellness_entries(
-            &user.user_id,
-            ListRequest {
-                start_at: 0,
-                end_at: 86400,
-                kind: None,
-            },
-        )
+        .wellness_entries(&user.user_id, 0, 86400, None)
         .await
         .unwrap();
-    let training = longlivehealth::wellness::training::summarize(
-        list["entries"].as_array().unwrap(),
-        0,
-        86400,
-        chrono_tz::UTC,
-    )
-    .unwrap();
+    let training =
+        longlivehealth::wellness::training::summarize(&list, 0, 86400, chrono_tz::UTC).unwrap();
     assert!(
         training["days"]
             .as_array()

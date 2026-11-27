@@ -1,7 +1,7 @@
 use crate::{
     app::AppState,
     authentication::now,
-    database::{Database, queries, read_data_revision},
+    database::{Database, queries, read_data_revision, require_revision_in},
     error::AppError,
 };
 use futures_util::TryStreamExt;
@@ -326,13 +326,19 @@ async fn build_export(state: &AppState, user_id: &str, export_id: &str) -> Resul
         })
         .await?;
     let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let current: Option<i64> = read_data_revision(&mut *transaction, user_id).await?;
+    require_revision_in(
+        &mut transaction,
+        user_id,
+        revision,
+        "Archive changed while exporting",
+    )
+    .await?;
     let status: Option<String> = sqlx::query_scalar(queries::EXPORT_GET)
         .bind(user_id)
         .bind(export_id)
         .fetch_optional(&mut *transaction)
         .await?;
-    if current != Some(revision) || status.as_deref() != Some("running") {
+    if status.as_deref() != Some("running") {
         return Err(AppError::Conflict("Archive changed while exporting"));
     }
     let target = state.config.data_dir.join("exports").join(user_id);

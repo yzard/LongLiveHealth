@@ -111,6 +111,8 @@ async fn new_submitted_metric_and_loinc_are_used_for_rescans_and_first_imports()
                     payload,
                 }],
             },
+            false,
+            None,
         )
     };
     let first = state
@@ -327,6 +329,8 @@ async fn retry_preserves_reviewed_rows_but_rescan_replaces_them_with_fresh_ocr()
                     })
                     .collect(),
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -734,6 +738,8 @@ async fn pdf_rendering_and_independent_ocr_service_create_reviewable_rows() {
                     payload: manual,
                 }],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
@@ -1362,6 +1368,8 @@ async fn rescan_removes_only_numeric_overlaps_and_refreshes_ocr_again() {
                         payload: result(name, "120.0", "2026-08-01", "mg/dL"),
                     }],
                 },
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -1388,6 +1396,8 @@ async fn rescan_removes_only_numeric_overlaps_and_refreshes_ocr_again() {
                 context: Some(serde_json::from_value(json!({"source_name":"clinic a"})).unwrap()),
                 observations: vec![],
             },
+            false,
+            None,
         )
         .await
         .unwrap();
