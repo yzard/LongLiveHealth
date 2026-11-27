@@ -390,8 +390,9 @@ pub fn wrap_completion(
                 let inferred = crate::laboratory::resolved_metric(observation);
                 let conflict = if crate::laboratory::test_code_conflicts(&observation.raw_name) {
                     Some("The printed test name and LOINC code identify different measurements.")
-                } else if let Some(id) = observation.ocr_metric_candidate.as_deref()
-                    && !crate::laboratory::association_units_compatible(
+                } else if inferred.is_none()
+                    && let Some(id) = observation.ocr_metric_candidate.as_deref()
+                    && !crate::laboratory::printed_units_compatible(
                         id,
                         crate::laboratory::metric_standard_unit(
                             id,
@@ -399,7 +400,6 @@ pub fn wrap_completion(
                         ),
                         observation,
                     )
-                    && inferred.is_none()
                 {
                     Some("The printed unit is incompatible with the catalog metric.")
                 } else {

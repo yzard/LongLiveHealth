@@ -2223,3 +2223,24 @@ async fn schema_eight_report_results_migrate_to_submitted_without_changing_their
         database.close().await;
     }
 }
+
+#[tokio::test]
+async fn new_blank_unit_glucose_cannot_duplicate_the_builtin_item() {
+    let (_dir, state) = fixture().await;
+    add_user(&state, "reviewer").await;
+    let token = crate::token(&state, "reviewer").await;
+    let id = archive(&state, "reviewer").await;
+    let mut payload = serde_json::json!(observation_payload());
+    payload["raw_name"] = serde_json::json!("Glucose");
+    payload["metric_id"] = serde_json::Value::Null;
+    payload["unmapped_choice"] =
+        serde_json::json!({"kind":"new","definition":{"name":"Glucose","standard_unit":""}});
+    let app = longlivehealth::app::create_application(state);
+    let (status, result) = crate::request(&app, "/api/v1/reports/submit", Some(&token),
+        serde_json::json!({"report_id":id,"expected_revision":1,"observations":[{"status":"submitted","payload":payload}]})).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{result}");
+    assert_eq!(
+        result["error"]["message"],
+        "A matching Browse metric already exists. Select it instead."
+    );
+}

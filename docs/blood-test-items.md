@@ -14,7 +14,7 @@ An imported name can differ from the current LLH item name. Review displays the 
 
 ## Association
 
-Check whether names, established aliases and available LOINC evidence identify the same analyte. Similar names require human review. Incompatible analytes, specimens or result types require distinct items. Method differences follow the documented LOINC compatibility policy.
+Check whether names, established aliases and available LOINC evidence identify the same analyte. Automatic suggestions require positive name evidence. A reviewer can select an item for an unfamiliar printed name. A name that identifies a different known analyte blocks the selection. Incompatible analytes, specimens or result types require distinct items. Method differences follow the documented LOINC compatibility policy.
 
 Compare units after establishing identity. Equivalent and convertible units permit association. An LLH item without a specified unit also permits association, retaining the imported unit. The explicit dimensionless unit `1` is distinct from a missing unit. An unknown conversion must be reported with both source and destination units. An association does not establish a conversion factor.
 
@@ -28,6 +28,6 @@ A source interval belongs to the imported result and its source. Group equal bou
 
 `observations` stores submitted report results and their LLH item IDs. `draft.observations` stores pending report results. `health_records` preserves platform clinical imports. These transport-specific stores must resolve to the same LLH item contract for Browse. The current schema in `src/backend_api/database/schema.sql` is authoritative.
 
-A blank standard unit preserves the printed quantity on its own scale. A numeric result with no printed unit uses the “Not reported” chart series. The explicit unit `1` requires compatible evidence even for a qualitative result. The service keeps older approved entries and their original units.
+A blank standard unit preserves the printed quantity on its own scale. A numeric result with no printed unit uses the “Not reported” chart series. An item with unit `1` accepts a recognized qualitative result such as “Negative” even when the source prints a physical unit. Numeric results still require compatible units. The service keeps older approved entries and their original units.
 
-A conflicting Apple clinical title leaves the coded result pending and keeps its FHIR evidence. Each observation contributes its own interval to `chart_ranges.reference_days`, including repeated values at the same time.
+An Apple clinical title that identifies a different known item leaves the coded result pending and preserves its FHIR evidence. An unfamiliar title or a printed physical unit alone does not mark a coded result pending. Each observation contributes its own interval to `chart_ranges.reference_days`, including repeated values at the same time.

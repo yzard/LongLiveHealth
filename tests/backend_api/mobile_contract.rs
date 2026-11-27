@@ -560,3 +560,27 @@ async fn pending_unmapped_and_new_choices_survive_review_conflicts() {
         doc["created_metrics"][0]["metric_id"]
     );
 }
+
+#[tokio::test]
+async fn reviewer_can_link_an_unaliased_printed_name() {
+    let (_dir, state) = fixture().await;
+    add_user(&state, "reviewer").await;
+    let token = token(&state, "reviewer").await;
+    let id = archive(&state, "reviewer").await;
+    let app = create_application(state);
+    let mut payload = json!(observation_payload());
+    payload["raw_name"] = json!("Local chemistry assay X");
+    payload["source"]["quote"] = json!("Local chemistry assay X 120 mg/dL");
+    let submitted = post(
+        &app,
+        Some(&token),
+        "reports/submit",
+        json!({"report_id":id,
+        "expected_revision":1, "observations":[{"status":"submitted","payload":payload}]}),
+    )
+    .await;
+    let row = &submitted["observations"][0];
+    assert_eq!(row["status"], "submitted");
+    assert_eq!(row["payload"]["raw_name"], payload["raw_name"]);
+    assert_eq!(row["resolved_metric_id"], "ldl_cholesterol");
+}

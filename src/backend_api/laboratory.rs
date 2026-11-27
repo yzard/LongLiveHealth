@@ -684,7 +684,7 @@ pub(crate) fn metric_standard_unit<'a>(
         .filter(|unit| !unit.is_empty())
 }
 
-/// Require positive analyte evidence before accepting a suggested or explicitly selected ID.
+/// Require positive analyte evidence for automatic suggestions.
 pub(crate) fn name_identifies_target(
     printed_name: &str,
     id: &str,
@@ -737,6 +737,17 @@ pub(crate) fn association_units_compatible(
     metric_id: &str,
     standard_unit: Option<&str>,
     payload: &crate::reports::ImportedBloodTestItem,
+) -> bool {
+    (standard_unit.map(custom_unit) == Some("1")
+        && qualitative_shape(&payload.raw_result).is_some())
+        || printed_units_compatible(metric_id, standard_unit, payload)
+}
+
+// An unverified OCR candidate still needs compatible printed units.
+pub(crate) fn printed_units_compatible(
+    metric_id: &str,
+    standard_unit: Option<&str>,
+    payload: &ImportedBloodTestItem,
 ) -> bool {
     let reported = payload
         .raw_unit
@@ -1513,7 +1524,7 @@ mod association_contract_tests {
 
     #[test]
     fn unspecified_target_unit_allows_association_without_inventing_conversion() {
-        let payload: ImportedBloodTestItem = serde_json::from_value(serde_json::json!({
+        let mut payload: ImportedBloodTestItem = serde_json::from_value(serde_json::json!({
             "raw_name":"Example test", "raw_result":"12", "raw_unit":"mg/L",
             "reference_range":null, "report_flag":null, "sampled_at":"2026-11-19",
             "metric_id":null, "source":{"page":1,"quote":"Example test 12 mg/L","bounding_box":null},
@@ -1542,6 +1553,12 @@ mod association_contract_tests {
         assert!(association_units_compatible(
             "custom:example",
             Some("mg/L"),
+            &payload
+        ));
+        payload.raw_result = "Negative".into();
+        assert!(association_units_compatible(
+            "urine_ketones",
+            Some("1"),
             &payload
         ));
     }

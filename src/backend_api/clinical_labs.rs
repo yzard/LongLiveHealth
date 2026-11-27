@@ -51,20 +51,12 @@ pub(crate) fn conflicting_title(candidate: &Value, metric: &str) -> bool {
             .iter()
             .find_map(|coding| coding["display"].as_str())
     });
-    let Some(name) = name.filter(|name| !name.trim().is_empty()) else {
-        return false;
-    };
-    let Some(code) =
-        loinc_codes(candidate).find(|code| crate::laboratory::loinc_metric(code) == Some(metric))
-    else {
-        return false;
-    };
-    !crate::laboratory::name_identifies_target(
-        &format!("{name} ({code})"),
-        metric,
-        None,
-        std::iter::empty::<&str>(),
-    )
+    loinc_codes(candidate).any(|code| crate::laboratory::loinc_metric(code) == Some(metric))
+        && name
+            .and_then(|title| crate::laboratory::infer_metric(title, None))
+            .is_some_and(|named| {
+                named != metric && crate::laboratory::metric_definition(named).is_some()
+            })
 }
 
 pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
@@ -125,15 +117,10 @@ pub(crate) fn groups(records: &[Value]) -> BTreeMap<String, Group> {
             if valid_system && !unit.is_empty() {
                 entry["unit"] = json!(crate::laboratory::canonical_unit(unit).unwrap_or(unit));
             }
-            let unit_conflict = known.is_some_and(|item| item.standard_unit == "1")
-                && !unit.trim().is_empty()
-                && crate::laboratory::custom_unit(unit) != "1";
-            if needs_review || unit_conflict || conflicting_title(candidate, &metric) {
+            if needs_review || conflicting_title(candidate, &metric) {
                 entry["status"] = json!("pending");
                 entry["review_reason"] = json!(if needs_review {
                     "The clinical record title says total vitamin D, but LOINC 1989-3 identifies 25-hydroxyvitamin D3 alone."
-                } else if unit_conflict {
-                    "The printed unit is incompatible with the dimensionless laboratory item."
                 } else {
                     "The clinical title does not identify the analyte in the LOINC code."
                 });
@@ -536,9 +523,9 @@ mod identity_tests {
     use super::*;
 
     #[test]
-    fn a_code_does_not_override_an_unrelated_clinical_title() {
+    fn coded_results_stay_charted_unless_the_title_identifies_another_item() {
         let mut observation = json!({"resourceType":"Observation","status":"final",
-            "code":{"text":"Unrelated synthetic assay","coding":[{"system":"http://loinc.org","code":"6690-2"}]},
+            "code":{"text":"Sodium","coding":[{"system":"http://loinc.org","code":"6690-2"}]},
             "valueQuantity":{"value":5,"code":"10^9/L"},"effectiveDateTime":"2020-01-01"});
         let group_for = |observation: &Value, metric: &str| {
             let record = json!({"source_id":"lab","record_id":"row","payload":{"fhir":{"data_base64":STANDARD.encode(observation.to_string())}}});
@@ -548,13 +535,16 @@ mod identity_tests {
         assert_eq!(group.records[0]["status"], "pending");
         assert_eq!(group.records[0]["original"], observation);
         assert!(group.points.is_empty());
+        observation["code"]["text"] = json!("CBC W/ DIFF - WBC");
+        assert_eq!(group_for(&observation, "wbc").points.len(), 1);
         observation["code"]["text"] = json!("White blood cell count");
         assert_eq!(group_for(&observation, "wbc").points.len(), 1);
         observation["code"] = json!({"text":"Ketone, Urine","coding":[{"system":"http://loinc.org","code":"2514-8"}]});
         observation["valueQuantity"] = json!({"value":2,"unit":"mg/dL"});
         let group = group_for(&observation, "urine_ketones");
-        assert_eq!(group.records[0]["status"], "pending");
+        assert_eq!(group.records[0]["status"], "final");
         assert_eq!(group.records[0]["original"], observation);
-        assert!(group.points.is_empty());
+        assert_eq!(group.points.len(), 1);
+        assert_eq!(group.points[0]["unit"], "mg/dL");
     }
 }
