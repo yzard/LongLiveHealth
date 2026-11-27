@@ -29,7 +29,7 @@ pub(super) async fn run(data_dir: &Path, args: Arguments) -> Result<(), AppError
     let database = Database::open(data_dir).await?;
     let catalog = ocr::database_metrics(&database, "").await?;
     let scratch = tempfile::tempdir_in(data_dir.join("tmp"))?;
-    let mut pages = ReportPages::new(pdf);
+    let mut pages = ReportPages::default();
     let mut source_name = None;
     for page in 1..=count {
         let start = Instant::now();
@@ -39,7 +39,9 @@ pub(super) async fn run(data_dir: &Path, args: Arguments) -> Result<(), AppError
         let mut report_collection_date = None;
         let mut status = "failed";
         let result = async {
-            let evidence = pages.evidence(&database.cpu, &args.input, page).await?;
+            let evidence = pages
+                .evidence(&database.cpu, &args.input, page, pdf)
+                .await?;
             let bytes = worker::render_page(&args.input, scratch.path(), page, pdf).await?;
             let decoded = ocr::extract(
                 &database.cpu,

@@ -174,9 +174,11 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
     let mut failed = false;
     let mut rescan_pages = Vec::new();
     let pdf = file.content_type == "application/pdf";
-    let mut pages = ReportPages::new(pdf);
+    let mut pages = ReportPages::default();
     for page in 1..=file.page_count {
-        let evidence = pages.evidence(&state.database.cpu, &source, page).await?;
+        let evidence = pages
+            .evidence(&state.database.cpu, &source, page, pdf)
+            .await?;
         save_input(state, job, &run_id, page, &evidence).await?;
         let bytes = render_page(&source, scratch.path(), page, pdf).await?;
         let page_output = extract_page(
@@ -419,26 +421,20 @@ async fn reconcile_page(
     Ok(())
 }
 
+#[derive(Default)]
 pub(crate) struct ReportPages {
-    pdf: bool,
     collection: Option<crate::documents::ReportCollectionDate>,
 }
 
 impl ReportPages {
-    pub(crate) fn new(pdf: bool) -> Self {
-        Self {
-            pdf,
-            collection: None,
-        }
-    }
-
     pub(crate) async fn evidence(
         &self,
         cpu: &crate::execution::CpuExecutor,
         source: &Path,
         page: i64,
+        pdf: bool,
     ) -> Result<PageEvidence, AppError> {
-        let mut evidence = if self.pdf {
+        let mut evidence = if pdf {
             crate::documents::pdf_evidence(cpu, source, page).await?
         } else {
             PageEvidence::image()
@@ -457,27 +453,15 @@ impl ReportPages {
             self.collection.clone_from(&output.report_date);
         }
         let mut needs_review = evidence.error_code.is_some() || !output.warnings.is_empty();
-        let mut accepted = Vec::new();
-        for (index, mut row) in output.observations.drain(..).enumerate() {
-            if crate::laboratory::is_administrative_name(&row.raw_name) {
-                continue;
-            }
+        for row in &mut output.observations {
             if row.sampled_at.is_none() {
                 row.sampled_at.clone_from(&output.page_date);
-            }
-            if let Err(error) = row.validate(page) {
-                output.diagnostics.push(serde_json::json!({
-                    "page": page, "item_index": index + 1, "reason": error.to_string()
-                }));
-                continue;
             }
             needs_review |= row
                 .ocr_mapping_note
                 .as_ref()
                 .is_some_and(|s| !s.trim().is_empty());
-            accepted.push(row);
         }
-        output.observations = accepted;
         if needs_review || !output.diagnostics.is_empty() {
             "needs_review"
         } else {

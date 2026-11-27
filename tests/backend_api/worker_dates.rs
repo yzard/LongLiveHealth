@@ -14,13 +14,18 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
         "missing evidence",
         "wrong year",
         "row conflict",
+        "administrative date conflict",
     ] {
-        let mut pages = ReportPages::new(false);
+        let mut pages = ReportPages::default();
         for page in 1..=4 {
-            let mut evidence = pages.evidence(&cpu, source, page).await.unwrap();
+            let mut evidence = pages.evidence(&cpu, source, page, false).await.unwrap();
             let report_date = !matches!(
                 scenario,
-                "missing evidence" | "wrong year" | "row conflict" | "ambiguous header"
+                "missing evidence"
+                    | "wrong year"
+                    | "row conflict"
+                    | "administrative date conflict"
+                    | "ambiguous header"
             );
             assert_eq!(
                 evidence.report_collection_date.is_some(),
@@ -53,7 +58,10 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 let mut dated = row;
                 dated["sampled_at"] = json!("2024-11-28");
                 dated["date_printed"] = json!("11/28/2024");
-                if scenario == "row conflict" {
+                if scenario == "administrative date conflict" {
+                    dated["raw_name"] = json!("Collection Date");
+                }
+                if matches!(scenario, "row conflict" | "administrative date conflict") {
                     dated["quote"] = json!("示例 7 11/28/2024");
                 }
                 rows.push(dated);
@@ -73,7 +81,7 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 (3, "ambiguous") | (_, "missing evidence" | "wrong year" | "ambiguous header") => {
                     None
                 }
-                (2..=4, "row conflict") => None,
+                (2..=4, "row conflict" | "administrative date conflict") => None,
                 _ => Some("2024-11-27"),
             };
             assert_eq!(output.observations[0].sampled_at.as_deref(), expected);
@@ -84,7 +92,11 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 } else {
                     expected
                 };
-                assert_eq!(output.observations[1].sampled_at.as_deref(), second_date);
+                if scenario == "administrative date conflict" {
+                    assert_eq!(output.observations.len(), 1);
+                } else {
+                    assert_eq!(output.observations[1].sampled_at.as_deref(), second_date);
+                }
                 if report_date {
                     assert_eq!(pages.collection.as_ref().unwrap().source_quote, quote);
                 }

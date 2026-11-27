@@ -440,7 +440,7 @@ pub(super) fn decode(
                 .push("Ignored an invalid negative threshold.".into());
         }
     }
-    let observations: Vec<_> = rows.into_iter().flatten().collect();
+    let mut observations: Vec<_> = rows.into_iter().flatten().collect();
     let report_date = collections
         .first()
         .filter(|first| {
@@ -456,6 +456,7 @@ pub(super) fn decode(
             source_page: page,
             source_quote: first.quote.clone(),
         });
+    observations.retain(|row| !laboratory::is_administrative_name(&row.raw_name));
     Some(ExtractedPage {
         report_title: data.report_title,
         source_name: data.source_name,
