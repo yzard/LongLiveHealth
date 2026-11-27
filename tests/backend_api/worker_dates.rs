@@ -3,54 +3,61 @@ use crate::ocr::{MetricCatalog, PromptVersion};
 use serde_json::json;
 
 #[tokio::test]
-async fn v23_three_page_date_context_follows_validated_collection_quotes() {
+async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report() {
     let cpu = crate::execution::CpuExecutor::new(2).unwrap();
     let version = PromptVersion::V23;
     let source = Path::new("synthetic.png");
-    for (multiple, conflict, unprinted) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+    for scenario in [
+        "continuation",
+        "page override",
+        "ambiguous",
+        "missing evidence",
+        "wrong year",
+        "row conflict",
     ] {
-        let mut pages = ReportPages::open(&cpu, source, false, 3, version)
+        let mut pages = ReportPages::open(&cpu, source, false, 4, version)
             .await
             .unwrap();
-        for page in 1..=3 {
+        for page in 1..=4 {
             let mut evidence = pages.evidence(&cpu, source, page).await.unwrap();
-            let eligible = !multiple && !unprinted;
+            let report_date =
+                !matches!(scenario, "missing evidence" | "wrong year" | "row conflict");
             assert_eq!(
                 evidence.report_collection_date.is_some(),
-                page > 1 && eligible
+                page > 1 && report_date
             );
+            let printed = "11/27/2024 09:01:00";
+            let quote = format!("Collected Date: {printed}");
+            let layer = if scenario == "missing evidence" {
+                String::new()
+            } else {
+                printed.into()
+            };
             evidence.text_layer = Some(crate::documents::TextLayer {
                 status: "available".into(),
-                text: if unprinted {
-                    "Other header"
-                } else {
-                    "Collected May 6\nCollected May 7"
-                }
-                .into(),
+                text: format!("Collected\n{layer}\nDate:\n11/28/2024"),
                 words: vec![],
             });
-            let collection = |date: &str, printed: &str| json!({"kind":"collection","date":date,"printed":printed,"quote":format!("Collected {printed}")});
-            let mut dates = Vec::new();
-            if page == 1 {
-                dates.push(collection("2024-05-06", "May 6"));
-            }
-            if (page == 1 && multiple) || (page == 3 && conflict) {
-                dates.push(collection("2024-05-07", "May 7"));
-            }
-            let row = json!({"raw_name":"示例","raw_lab_code":null,"raw_result":"7","result_kind":"numeric","raw_unit":null,"reference_range":null,"report_flag":null,"sampled_at":null,"date_origin":"none","date_printed":null,"section_heading":null,"specimen":null,"notes":null,"negative_threshold":null,"proposal":{"kind":"unresolved","metric_id":null,"new_name":null,"new_unit":null,"note":null},"source":{"page":page,"quote":"示例 7","bounding_box":null}});
+            let first = json!({"date":if scenario == "wrong year" { "2023-11-27" } else { "2024-11-27" }, "printed":printed, "quote":quote});
+            let second = json!({"date":"2024-11-28", "printed":"11/28/2024", "quote":"Collected 11/28/2024"});
+            let dates = match (page, scenario) {
+                (1, _) => json!([first, first]),
+                (3, "page override") => json!([second]),
+                (3, "ambiguous") => json!([first, second]),
+                _ => json!([]),
+            };
+            let row = json!({"raw_name":"示例","raw_lab_code":null,"raw_result":"7","raw_unit":null,"reference_range":null,"report_flag":null,"sampled_at":null,"date_printed":null,"section_heading":null,"notes":null,"quote":"示例 7","metric_id":null,"new_item":null,"review_note":null});
             let mut rows = vec![row.clone()];
             if page == 1 {
-                let mut unsupported = row;
-                unsupported["sampled_at"] = json!("2024-05-06");
-                unsupported["date_printed"] = json!("May 6");
-                unsupported["date_origin"] = json!("row");
-                rows.push(unsupported);
+                let mut dated = row;
+                dated["sampled_at"] = json!("2024-11-28");
+                dated["date_printed"] = json!("11/28/2024");
+                if scenario == "row conflict" {
+                    dated["quote"] = json!("示例 7 11/28/2024");
+                }
+                rows.push(dated);
             }
-            let content=json!({"schema_version":version.id(),"page":page,"report_title":null,"source_name":null,"observations":rows,"warnings":[],"document_dates":dates}).to_string();
+            let content=json!({"schema_version":version.id(),"page":page,"report_title":null,"source_name":null,"observations":rows,"warnings":[],"collection_dates":dates,"negative_thresholds":[]}).to_string();
             let reply = provider::Completion {
                 status_code: 200,
                 response_body:
@@ -63,19 +70,43 @@ async fn v23_three_page_date_context_follows_validated_collection_quotes() {
             let mut output: ExtractionResponse =
                 serde_json::from_str(&decoded.reply.response_body).unwrap();
             let accepted = pages
-                .accept(&mut output, page, 3, &evidence, &decoded.dates)
+                .accept(&mut output, page, 4, &evidence, &decoded.dates)
                 .unwrap();
-            let fill = eligible && !(page == 3 && conflict);
-            assert_eq!(
-                accepted.candidates[0].sampled_at.as_deref(),
-                fill.then_some("2024-05-06")
-            );
+            let expected = match (page, scenario) {
+                (3, "page override") => Some("2024-11-28"),
+                (3, "ambiguous") | (_, "missing evidence" | "wrong year") => None,
+                (2..=4, "row conflict") => None,
+                _ => Some("2024-11-27"),
+            };
+            assert_eq!(accepted.candidates[0].sampled_at.as_deref(), expected);
+            assert_eq!(accepted.diagnostics.is_empty(), expected.is_some());
             if page == 1 {
-                assert!(accepted.candidates[1].sampled_at.is_none());
+                let second_date = if scenario == "row conflict" {
+                    Some("2024-11-28")
+                } else {
+                    expected
+                };
+                assert_eq!(accepted.candidates[1].sampled_at.as_deref(), second_date);
+                if report_date {
+                    assert_eq!(pages.collection.as_ref().unwrap().source_quote, quote);
+                }
+                if matches!(scenario, "missing evidence" | "wrong year") {
+                    assert!(
+                        output
+                            .warnings
+                            .iter()
+                            .any(|w| w == "A collection date lacks printed evidence.")
+                    );
+                }
             }
-            if page == 3 && conflict {
-                assert!(output.warnings.iter().any(|w| w.contains("differs")));
+            if page == 3 && scenario == "ambiguous" {
                 assert_eq!(accepted.status, "needs_review");
+                assert!(
+                    output
+                        .warnings
+                        .iter()
+                        .any(|w| w.contains("more than one collection date"))
+                );
             }
         }
     }

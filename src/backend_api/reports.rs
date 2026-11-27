@@ -501,6 +501,7 @@ struct StoredObservation {
 }
 #[derive(sqlx::FromRow)]
 struct ValidationEvidence {
+    prompt_version: Option<String>,
     page_number: i64,
     content: Option<String>,
     collection_date: Option<String>,
@@ -1085,6 +1086,7 @@ impl Database {
                         .map(serde_json::from_str)
                         .transpose()?;
                     issues.extend(crate::ocr::page_validation_issues(
+                        evidence.prompt_version.as_deref(),
                         evidence.content.as_deref().unwrap_or(""),
                         evidence.page_number,
                         previous.as_ref(),

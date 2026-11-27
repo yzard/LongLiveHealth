@@ -877,6 +877,7 @@ SELECT ?1, 'apple_health'
 
 pub const EXTRACTION_VALIDATION_CONTENT: &str = r#"
 SELECT o.page_number, o.content,
+       CASE WHEN json_valid(o.response_body) THEN json_extract(o.response_body, '$.prompt_version') END AS prompt_version,
        json_extract(i.input_json, '$.report_collection_date') AS collection_date,
        CASE WHEN instr(o.content, 'laboratory-page-v23') > 0 THEN json_extract(i.input_json, '$.text_layer.text') END AS page_text
   FROM extraction_outputs o

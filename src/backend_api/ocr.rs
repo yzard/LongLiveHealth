@@ -230,11 +230,9 @@ pub struct DecodedCompletion {
     pub(crate) dates: PageDates,
 }
 
-#[derive(Default)]
 pub(crate) struct PageDates {
     pub collection: Option<crate::documents::ReportCollectionDate>,
-    // Indexes in the projected observations, after malformed rows were isolated.
-    pub blocked_fill: BTreeSet<usize>,
+    pub page_date: Option<String>,
 }
 
 pub(crate) async fn extract(
@@ -404,7 +402,10 @@ impl PromptVersion {
         let mut status = reply.status_code;
         let mut dates = PageDates {
             collection: evidence.report_collection_date.clone(),
-            ..Default::default()
+            page_date: evidence
+                .report_collection_date
+                .as_ref()
+                .map(|d| d.date.clone()),
         };
         if (200..300).contains(&status) {
             let rows = content.and_then(|text| match self {
@@ -530,12 +531,13 @@ fn validate_v22_hints(
 }
 
 pub(crate) fn page_validation_issues(
+    version: Option<&str>,
     content: &str,
     page: i64,
     previous: Option<&crate::documents::ReportCollectionDate>,
     text: Option<&str>,
 ) -> Vec<Value> {
-    if content.contains(PromptVersion::V23.id())
+    if version == Some(PromptVersion::V23.id())
         && let Some(issues) = v23::validation_issues(content, page, previous, text)
     {
         return issues;
@@ -550,14 +552,7 @@ pub fn validation_issues(
     page: i64,
     has_report_collection_date: bool,
 ) -> Vec<serde_json::Value> {
-    let text = content.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|text| text.trim().strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+    let Ok(value) = crate::provider::parse_json::<Value>(content) else {
         return Vec::new();
     };
     let Some(items) = value
@@ -566,6 +561,10 @@ pub fn validation_issues(
     else {
         return Vec::new();
     };
+    observation_issues(items, page, has_report_collection_date)
+}
+
+fn observation_issues(items: &[Value], page: i64, has_report_collection_date: bool) -> Vec<Value> {
     let mut issues = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let name = item["raw_name"].as_str().unwrap_or("").trim();

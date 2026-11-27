@@ -667,16 +667,14 @@ fn invalid_optional_issuer_keeps_valid_rows_and_original_provider_text() {
 
 pub(super) fn v23_row() -> Value {
     json!({"raw_name":"Synthetic analyte","raw_lab_code":null,"raw_result":"Negative",
-        "result_kind":"qualitative","raw_unit":"mg/dL","reference_range":null,"report_flag":null,
-        "sampled_at":null,"date_origin":"none","date_printed":null,"section_heading":null,
-        "specimen":null,"notes":null,"negative_threshold":null,
-        "proposal":{"kind":"unresolved","metric_id":null,"new_name":null,"new_unit":null,"note":null},
-        "source":{"page":1,"quote":"Synthetic analyte Negative mg/dL","bounding_box":null}})
+        "raw_unit":"mg/dL","reference_range":null,"report_flag":null,"sampled_at":null,
+        "date_printed":null,"section_heading":null,"notes":null,"quote":"Synthetic analyte Negative mg/dL",
+        "metric_id":null,"new_item":null,"review_note":null})
 }
 
 pub(super) fn v23_page(rows: Value) -> Value {
     json!({"schema_version":"laboratory-page-v23","page":1,"report_title":null,"source_name":null,
-        "document_dates":[],"observations":rows,"warnings":[]})
+        "collection_dates":[],"negative_thresholds":[],"observations":rows,"warnings":[]})
 }
 
 pub(super) fn model_reply(page: &Value) -> Value {
@@ -709,12 +707,17 @@ fn v23_isolates_rows_and_preserves_printed_payload_and_thresholds() {
     let catalog = ocr::MetricCatalog::default();
     let mut row = v23_row();
     row["notes"] = json!("Assay note");
-    row["negative_threshold"] =
-        json!({"comparator":"<","value":"0.1","unit":"mg/dL","quote":"Negative: <0.1 mg/dL"});
-    let mut inclusive = row.clone();
-    inclusive["negative_threshold"]["comparator"] = json!("<=");
-    inclusive["negative_threshold"]["quote"] = json!("Negative: <=0.1 mg/dL");
-    let (status, page) = decode_v23(&v23_page(json!([row, {}, inclusive])), &catalog);
+    let mut input = v23_page(json!([row, {}, row]));
+    input["negative_thresholds"] = json!([
+        {"row":1,"comparator":"<","value":"0.1","unit":"mg/dL","quote":"Negative: <0.1 mg/dL"},
+        {"row":3,"comparator":"<=","value":"0.1","unit":"mg/dL","quote":"Negative: <=0.1 mg/dL"},
+        {"row":4,"comparator":"<","value":"2","unit":"mg/dL","quote":"Negative: <2 mg/dL"}
+    ]);
+    let (status, page) = decode_v23(&input, &catalog);
+    assert_eq!(
+        page["warnings"][1],
+        "Ignored an invalid negative threshold."
+    );
     assert_eq!(status, 200);
     assert_eq!(page["observations"].as_array().unwrap().len(), 2);
     assert!(
@@ -760,8 +763,6 @@ fn v23_requires_printed_date_and_positive_identity_and_unit_evidence() {
             standard_unit: "".into(),
         });
     let mut row = v23_row();
-    row["proposal"]["kind"] = json!("existing");
-    row["date_origin"] = json!("row");
     row["sampled_at"] = json!("2024-05-06");
     row["date_printed"] = json!("May 6");
     row["raw_result"] = json!("42");
@@ -772,7 +773,7 @@ fn v23_requires_printed_date_and_positive_identity_and_unit_evidence() {
         ("Synthetic analyte", "custom:fixture", true),
     ] {
         row["raw_name"] = json!(name);
-        row["proposal"]["metric_id"] = json!(id);
+        row["metric_id"] = json!(id);
         let (status, page) = decode_v23(&v23_page(json!([row])), &catalog);
         assert_eq!(status, 200);
         assert_eq!(
@@ -782,7 +783,8 @@ fn v23_requires_printed_date_and_positive_identity_and_unit_evidence() {
         assert!(page["observations"][0]["sampled_at"].is_null());
         assert_eq!(page["warnings"].as_array().unwrap().len(), 1);
     }
-    row["result_kind"] = json!("not_performed");
+    row["metric_id"] = Value::Null;
+    row["review_note"] = json!("No measurement was performed.");
     row["raw_result"] = json!("未检测");
     let (_, page) = decode_v23(&v23_page(json!([row])), &catalog);
     assert!(page["observations"][0]["ocr_metric_candidate"].is_null());
@@ -799,29 +801,18 @@ fn v23_requires_every_schema_key_and_the_correct_envelope() {
         "../../src/backend_api/prompts/laboratory-v23.schema.json"
     ))
     .unwrap();
-    let mut row = v23_row();
-    row["negative_threshold"] =
-        json!({"comparator":"<","value":"1","unit":"mg/dL","quote":"Negative: <1 mg/dL"});
-    let mut page = v23_page(json!([row]));
-    page["document_dates"] = json!([{"kind":"collection","date":"2024-05-06","printed":"May 6","quote":"Collected May 6"}]);
-    for (path, schema_path, isolated) in [
-        ("", "", false),
-        ("/document_dates/0", "/$defs/document_date", false),
-        ("/observations/0", "/$defs/row", true),
+    let mut page = v23_page(json!([v23_row()]));
+    page["negative_thresholds"] =
+        json!([{"row":1,"comparator":"<","value":"1","unit":"mg/dL","quote":"Negative: <1 mg/dL"}]);
+    page["collection_dates"] =
+        json!([{"date":"2024-05-06","printed":"May 6, 2024","quote":"Collected May 6, 2024"}]);
+    for (path, schema_path) in [
+        ("", ""),
+        ("/collection_dates/0", "/properties/collection_dates/items"),
+        ("/observations/0", "/$defs/row"),
         (
-            "/observations/0/proposal",
-            "/$defs/row/properties/proposal",
-            true,
-        ),
-        (
-            "/observations/0/source",
-            "/$defs/row/properties/source",
-            true,
-        ),
-        (
-            "/observations/0/negative_threshold",
-            "/$defs/row/properties/negative_threshold/anyOf/1",
-            true,
+            "/negative_thresholds/0",
+            "/properties/negative_thresholds/items",
         ),
     ] {
         let keys: std::collections::BTreeSet<_> = page
@@ -848,11 +839,18 @@ fn v23_requires_every_schema_key_and_the_correct_envelope() {
                 .unwrap()
                 .remove(key);
             let (status, result) = decode_v23(&invalid, &catalog);
-            if isolated {
-                assert_eq!(status, 200);
-                assert_eq!(result["observations"], json!([]));
-            } else {
+            if path.is_empty() {
                 assert_eq!(status, 422);
+            } else {
+                assert_eq!(status, 200);
+                assert_eq!(
+                    result["observations"].as_array().unwrap().len(),
+                    usize::from(path != "/observations/0")
+                );
+                assert_eq!(
+                    result["warnings"].as_array().unwrap().len(),
+                    if path == "/observations/0" { 2 } else { 1 }
+                );
             }
         }
     }
@@ -867,5 +865,55 @@ fn v23_requires_every_schema_key_and_the_correct_envelope() {
         let mut invalid = page.clone();
         invalid[key] = value;
         assert_eq!(decode_v23(&invalid, &catalog).0, 422);
+    }
+}
+
+#[test]
+fn v23_recovers_only_arrays_of_objects_and_marks_proposal_conflicts_for_review() {
+    let catalog = ocr::MetricCatalog::default();
+    for value in [json!(null), json!(1), json!([v23_row(), null])] {
+        assert_eq!(decode_v23(&value, &catalog).0, 422);
+    }
+    for (metric, new, note) in [
+        (json!("glucose"), json!(["Example", ""]), Value::Null),
+        (json!("glucose"), Value::Null, json!("Review")),
+        (Value::Null, json!(["Example", ""]), json!("Review")),
+    ] {
+        let mut row = v23_row();
+        row["metric_id"] = metric;
+        row["new_item"] = new;
+        row["review_note"] = note;
+        let (status, page) = decode_v23(&json!([row]), &catalog);
+        assert_eq!(status, 200);
+        assert_eq!(page["warnings"], json!(["The reply had no page envelope."]));
+        let item = &page["observations"][0];
+        assert_eq!(
+            item["ocr_mapping_note"],
+            "Review the proposed item against the source."
+        );
+        assert!(item["ocr_metric_candidate"].is_null() && item["ocr_new_metric"].is_null());
+    }
+}
+
+#[test]
+fn v23_panel_date_requires_matching_printed_evidence_and_iso_date() {
+    let mut row = v23_row();
+    row["date_printed"] = json!("05/06/24");
+    let mut input = v23_page(json!([]));
+    input["collection_dates"] =
+        json!([{"date":"2024-05-06","printed":"05/06/24 07:00","quote":"Panel collection"}]);
+    for date in ["2024-05-06", "2024-06-05"] {
+        row["sampled_at"] = json!(date);
+        input["observations"] = json!([row]);
+        let (status, result) = decode_v23(&input, &ocr::MetricCatalog::default());
+        assert_eq!(status, 200);
+        assert_eq!(
+            result["observations"][0]["sampled_at"].as_str(),
+            (date == "2024-05-06").then_some(date)
+        );
+        assert_eq!(
+            result["warnings"].as_array().unwrap().is_empty(),
+            date == "2024-05-06"
+        );
     }
 }

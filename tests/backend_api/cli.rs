@@ -96,29 +96,51 @@ async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
     let path = directory.path();
     let copies = Arc::new(Mutex::new(Vec::new()));
     let received = copies.clone();
-    let router=axum::Router::new().route("/v1/chat/completions",axum::routing::post(move |axum::Json(req):axum::Json<Value>|{
-        let received=received.clone();
-        async move {
-            let evidence:Value=serde_json::from_str(req["messages"][1]["content"][0]["text"].as_str().unwrap()).unwrap();
-            let page=evidence["page"].as_i64().unwrap();
-            assert!(req["messages"][0]["content"].as_str().unwrap().contains("laboratory-page-v23"));
-            assert_eq!(evidence["report_collection_date"]["date"].as_str(),(page>1).then_some("2024-05-06"));
-            received.lock().unwrap().push(page);
-            let mut row=super::ocr::v23_row();
-            row["source"]["page"]=json!(page);
-            let mut admin=row.clone();admin["raw_name"]=json!("Patient Name");
-            let mut reply=super::ocr::v23_page(json!([row,admin]));
-            reply["page"]=json!(page);
-            if page==1 || page==3 {
-                let date=if page==1 {"2024-05-06"} else {"2024-05-07"};
-                reply["document_dates"]=json!([{"kind":"collection","date":date,"printed":date,"quote":format!("Collected {date}")}]);
+    let router = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(req): axum::Json<Value>| {
+            let received = received.clone();
+            async move {
+                let evidence: Value = serde_json::from_str(
+                    req["messages"][1]["content"][0]["text"].as_str().unwrap(),
+                )
+                .unwrap();
+                let page = evidence["page"].as_i64().unwrap();
+                assert!(
+                    req["messages"][0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("laboratory-page-v23")
+                );
+                assert_eq!(
+                    evidence["report_collection_date"]["date"].as_str(),
+                    (page > 1).then_some("2024-05-06")
+                );
+                received.lock().unwrap().push(page);
+                let row = super::ocr::v23_row();
+                let mut admin = row.clone();
+                admin["raw_name"] = json!("Patient Name");
+                let mut reply = super::ocr::v23_page(json!([row, admin]));
+                reply["page"] = json!(page);
+                if page == 1 || page == 3 {
+                    let date = if page == 1 {
+                        "2024-05-06"
+                    } else {
+                        "2024-05-07"
+                    };
+                    reply["collection_dates"] =
+                        json!([{"date":date,"printed":date,"quote":format!("Collected {date}")}]);
+                }
+                if page == 2 {
+                    reply = reply["observations"].take();
+                }
+                let mut body = super::ocr::model_reply(&reply);
+                body["model"] = json!("synthetic-provider");
+                body["usage"] = json!({"completion_tokens":37});
+                axum::Json(body)
             }
-            let mut body=super::ocr::model_reply(&reply);
-            body["model"]=json!("synthetic-provider");
-            body["usage"]=json!({"completion_tokens":37});
-            axum::Json(body)
-        }
-    }));
+        }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = path.join("evaluation.toml");
     std::fs::write(
@@ -185,11 +207,15 @@ async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
         assert_eq!(record["candidates"].as_array().unwrap().len(), 1);
         assert_eq!(
             record["candidates"][0]["sampled_at"].as_str(),
-            (page != 3).then_some("2024-05-06")
+            Some(if page == 3 {
+                "2024-05-07"
+            } else {
+                "2024-05-06"
+            })
         );
         assert_eq!(
             record["status"],
-            if page == 3 {
+            if page == 2 {
                 "needs_review"
             } else {
                 "extracted"

@@ -1,6 +1,6 @@
 use super::{ExtractedPage, MetricCatalog};
 use crate::{
-    documents::TextLayer,
+    documents::{PageEvidence, ReportCollectionDate},
     laboratory,
     reports::{ImportedBloodTestItem, NewMetric, Source},
 };
@@ -26,15 +26,15 @@ struct Page {
     report_title: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     source_name: Option<String>,
-    document_dates: Vec<DocumentDate>,
+    collection_dates: Vec<Value>,
+    negative_thresholds: Vec<Value>,
     observations: Vec<Value>,
     warnings: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct DocumentDate {
-    kind: String,
+struct CollectionDate {
     date: String,
     printed: String,
     quote: String,
@@ -47,7 +47,6 @@ struct Row {
     #[serde(deserialize_with = "Deserialize::deserialize")]
     raw_lab_code: Option<String>,
     raw_result: String,
-    result_kind: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     raw_unit: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
@@ -56,51 +55,29 @@ struct Row {
     report_flag: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     sampled_at: Option<String>,
-    date_origin: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     date_printed: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     section_heading: Option<String>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    specimen: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     notes: Option<String>,
+    quote: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    negative_threshold: Option<Threshold>,
-    proposal: Proposal,
-    source: RowSource,
+    metric_id: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    new_item: Option<[String; 2]>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    review_note: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Threshold {
+    row: usize,
     comparator: String,
     value: String,
     unit: String,
     quote: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Proposal {
-    kind: String,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    metric_id: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    new_name: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    new_unit: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    note: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RowSource {
-    page: i64,
-    quote: String,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    bounding_box: Option<[f64; 4]>,
 }
 
 fn within(text: &Option<String>, limit: usize) -> bool {
@@ -113,8 +90,10 @@ fn nonempty(text: &str, limit: usize) -> bool {
 
 fn iso_date(text: &str) -> bool {
     text.len() == 10
-        && text.as_bytes()[4] == b'-'
-        && text.as_bytes()[7] == b'-'
+        && text.bytes().enumerate().all(|(i, byte)| match i {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
         && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
@@ -123,15 +102,35 @@ fn contains_quote(haystack: &str, needle: &str) -> bool {
     !needle.trim().is_empty() && collapse(haystack).contains(&collapse(needle))
 }
 
-impl DocumentDate {
-    fn valid(&self) -> bool {
-        matches!(
-            self.kind.as_str(),
-            "collection" | "received" | "reported" | "printed" | "birth" | "other"
-        ) && iso_date(&self.date)
+impl CollectionDate {
+    fn supported(&self, layer: Option<&str>) -> bool {
+        iso_date(&self.date)
             && nonempty(&self.printed, 64)
             && nonempty(&self.quote, 512)
-            && contains_quote(&self.quote, &self.printed)
+            && (self.printed.contains(&self.date[..4]) || self.printed.contains(&self.date[2..4]))
+            && layer
+                .filter(|text| !text.trim().is_empty())
+                .is_none_or(|text| contains_quote(text, &self.printed))
+    }
+}
+
+fn date_supported(
+    date: Option<&str>,
+    printed: Option<&str>,
+    quote: &str,
+    dates: &[CollectionDate],
+) -> bool {
+    match (date, printed) {
+        (None, None) => true,
+        (Some(date), Some(printed)) => {
+            iso_date(date)
+                && nonempty(printed, 64)
+                && (contains_quote(quote, printed)
+                    || dates
+                        .iter()
+                        .any(|d| d.date == date && contains_quote(&d.printed, printed)))
+        }
+        _ => false,
     }
 }
 
@@ -149,149 +148,110 @@ impl Threshold {
             && nonempty(&self.quote, 1024)
     }
 
-    fn append(self, notes: &mut Option<String>, result: &str, unit: Option<&str>) {
-        if !matches!(
-            result.trim().to_ascii_lowercase().as_str(),
-            "negative" | "not detected" | "阴性" | "未检出"
-        ) || !self
-            .value
-            .parse::<rust_decimal::Decimal>()
-            .is_ok_and(|v| v > rust_decimal::Decimal::ZERO)
-            || unit.map(laboratory::custom_unit) != Some(laboratory::custom_unit(&self.unit))
+    fn append(self, item: &mut ImportedBloodTestItem) -> bool {
+        if !self.valid()
+            || !matches!(
+                item.raw_result.trim().to_ascii_lowercase().as_str(),
+                "negative" | "not detected" | "阴性" | "未检出"
+            )
+            || !self
+                .value
+                .parse::<rust_decimal::Decimal>()
+                .is_ok_and(|v| v > rust_decimal::Decimal::ZERO)
+            || item.raw_unit.as_deref().map(laboratory::custom_unit)
+                != Some(laboratory::custom_unit(&self.unit))
         {
-            return;
+            return false;
         }
-        let text = notes.get_or_insert_with(String::new);
-        if !text.is_empty() {
-            text.push('\n');
+        let text = if self.comparator == "<" {
+            format!(
+                "Reported negative threshold: <{} {}\n{}",
+                self.value, self.unit, self.quote
+            )
+        } else {
+            self.quote
+        };
+        let existing = item.notes.as_deref().unwrap_or("");
+        if existing.len() + usize::from(!existing.is_empty()) + text.len() > 4096 {
+            return false;
         }
-        if self.comparator == "<" {
-            text.push_str(&format!(
-                "Reported negative threshold: <{} {}\n",
-                self.value, self.unit
-            ));
+        let notes = item.notes.get_or_insert_with(String::new);
+        if !notes.is_empty() {
+            notes.push('\n');
         }
-        text.push_str(&self.quote);
+        notes.push_str(&text);
+        true
     }
 }
 
-impl Proposal {
-    fn valid(&self) -> bool {
-        within(&self.metric_id, 128)
-            && within(&self.new_name, 256)
-            && within(&self.new_unit, 128)
-            && within(&self.note, 160)
-            && match self.kind.as_str() {
-                "existing" => {
-                    self.metric_id.is_some()
-                        && self.new_name.is_none()
-                        && self.new_unit.is_none()
-                        && self.note.is_none()
-                }
-                "new" => {
-                    self.metric_id.is_none()
-                        && self.new_name.is_some()
-                        && self.new_unit.is_some()
-                        && self.note.is_none()
-                }
-                "unresolved" => {
-                    self.metric_id.is_none() && self.new_name.is_none() && self.new_unit.is_none()
-                }
-                _ => false,
-            }
-    }
+const REVIEW_PROPOSAL: &str = "Review the proposed item against the source.";
 
-    fn apply(self, item: &mut ImportedBloodTestItem, catalog: &MetricCatalog, not_performed: bool) {
-        if not_performed {
-            item.ocr_mapping_note = Some(
-                self.note
-                    .unwrap_or_else(|| "No measurement was performed.".into()),
-            );
-            return;
-        }
-        if laboratory::test_code_conflicts(&item.raw_name) {
-            item.ocr_mapping_note = Some(
-                "The printed test name and LOINC code identify different measurements.".into(),
-            );
-            return;
-        }
-        item.ocr_metric_candidate = self.metric_id;
-        item.ocr_mapping_note = self.note;
-        let inferred = laboratory::resolved_metric(item).map(str::to_owned);
-        if let Some(id) = inferred.as_ref().or(item.ocr_metric_candidate.as_ref()) {
-            let account = catalog.metrics.iter().find(|m| m.metric_id == *id);
-            if laboratory::known_ocr_metric(id, &catalog.metrics)
-                && (inferred.is_some()
-                    || laboratory::name_identifies_target(
-                        &item.raw_name,
-                        id,
-                        account,
-                        catalog.printed_aliases.get(id),
-                    ))
-                && laboratory::association_units_compatible(
+fn apply_proposal(
+    item: &mut ImportedBloodTestItem,
+    catalog: &MetricCatalog,
+    metric_id: Option<String>,
+    new_item: Option<[String; 2]>,
+    review_note: Option<String>,
+) {
+    if (metric_id.is_some() && new_item.is_some())
+        || (review_note.is_some() && (metric_id.is_some() || new_item.is_some()))
+    {
+        item.ocr_mapping_note = Some(REVIEW_PROPOSAL.into());
+        return;
+    }
+    if laboratory::test_code_conflicts(&item.raw_name) {
+        item.ocr_mapping_note =
+            Some("The printed test name and LOINC code identify different measurements.".into());
+        return;
+    }
+    item.ocr_metric_candidate = metric_id;
+    item.ocr_mapping_note = review_note;
+    let inferred = laboratory::resolved_metric(item).map(str::to_owned);
+    if let Some(id) = inferred.as_ref().or(item.ocr_metric_candidate.as_ref()) {
+        let account = catalog.metrics.iter().find(|m| m.metric_id == *id);
+        if laboratory::known_ocr_metric(id, &catalog.metrics)
+            && (inferred.is_some()
+                || laboratory::name_identifies_target(
+                    &item.raw_name,
                     id,
-                    laboratory::metric_standard_unit(id, account),
-                    item,
-                )
-            {
-                item.ocr_metric_candidate = Some(id.clone());
-            } else {
-                item.ocr_metric_candidate = None;
-                item.ocr_mapping_note = Some("Review the proposed item against the source.".into());
-            }
-        } else if let (Some(name), Some(standard_unit)) = (self.new_name, self.new_unit) {
-            let proposal = NewMetric {
-                name,
-                standard_unit,
-                loinc_code: None,
-            };
-            if proposal.is_valid() {
-                item.ocr_new_metric = Some(proposal);
-            } else {
-                item.ocr_mapping_note = Some("Review the proposed item against the source.".into());
-            }
+                    account,
+                    catalog.printed_aliases.get(id),
+                ))
+            && laboratory::association_units_compatible(
+                id,
+                laboratory::metric_standard_unit(id, account),
+                item,
+            )
+        {
+            item.ocr_metric_candidate = Some(id.clone());
+        } else {
+            item.ocr_metric_candidate = None;
+            item.ocr_mapping_note = Some(REVIEW_PROPOSAL.into());
+        }
+    } else if let Some([name, standard_unit]) = new_item {
+        let proposal = NewMetric {
+            name,
+            standard_unit,
+            loinc_code: None,
+        };
+        if proposal.is_valid() {
+            item.ocr_new_metric = Some(proposal);
+        } else {
+            item.ocr_mapping_note = Some(REVIEW_PROPOSAL.into());
         }
     }
 }
 
 impl Row {
-    fn date_supported(&self, dates: &[DocumentDate], layer: Option<&str>) -> bool {
-        if self.date_origin == "none" {
-            return self.sampled_at.is_none() && self.date_printed.is_none();
-        }
-        let (Some(date), Some(printed)) = (&self.sampled_at, &self.date_printed) else {
-            return false;
-        };
-        if !iso_date(date) || !nonempty(printed, 64) {
-            return false;
-        }
-        if self.date_origin == "row" {
-            return contains_quote(&self.source.quote, printed);
-        }
-        let mut cited = dates
-            .iter()
-            .filter(|d| contains_quote(&d.quote, printed))
-            .peekable();
-        if cited.peek().is_some() {
-            cited.any(|d| {
-                d.kind == "collection" && d.date == *date && contains_quote(&d.printed, printed)
-            })
-        } else {
-            layer.is_some_and(|l| contains_quote(l, printed))
-        }
-    }
-
     fn project(
         mut self,
         page: i64,
         catalog: &MetricCatalog,
-        dates: &[DocumentDate],
-        layer: Option<&TextLayer>,
+        dates: &[CollectionDate],
         warnings: &mut Vec<String>,
         index: usize,
     ) -> Result<ImportedBloodTestItem, &'static str> {
-        if self.source.page != page
-            || !nonempty(&self.source.quote, 8192)
+        if !nonempty(&self.quote, 8192)
             || !nonempty(&self.raw_name, 256)
             || !nonempty(&self.raw_result, 4096)
             || !within(&self.raw_lab_code, 128)
@@ -299,28 +259,25 @@ impl Row {
             || !within(&self.reference_range, 4096)
             || !within(&self.report_flag, 256)
             || !within(&self.notes, 4096)
-            || !matches!(self.date_origin.as_str(), "row" | "page_header" | "none")
-            || !matches!(
-                self.result_kind.as_str(),
-                "numeric" | "qualitative" | "text" | "not_performed"
-            )
-            || !matches!(
-                self.specimen.as_deref(),
-                None | Some("blood" | "serum" | "plasma" | "urine" | "stool" | "other")
-            )
-            || !self.proposal.valid()
-            || self.negative_threshold.as_ref().is_some_and(|t| !t.valid())
+            || !within(&self.metric_id, 128)
+            || !within(&self.review_note, 160)
+            || self
+                .new_item
+                .as_ref()
+                .is_some_and(|pair| pair.iter().any(|s| s.len() > 256))
         {
             return Err("invalid row fields");
         }
-        if !self.date_supported(dates, layer.map(|l| l.text.as_str())) {
+        if !date_supported(
+            self.sampled_at.as_deref(),
+            self.date_printed.as_deref(),
+            &self.quote,
+            dates,
+        ) {
             self.sampled_at = None;
             warnings.push(format!(
                 "Row {index} collection date lacks valid printed evidence."
             ));
-        }
-        if let Some(threshold) = self.negative_threshold {
-            threshold.append(&mut self.notes, &self.raw_result, self.raw_unit.as_deref());
         }
         let mut item = ImportedBloodTestItem {
             raw_name: self.raw_name,
@@ -333,8 +290,8 @@ impl Row {
             notes: self.notes,
             source: Source {
                 page,
-                quote: self.source.quote,
-                bounding_box: self.source.bounding_box,
+                quote: self.quote,
+                bounding_box: None,
             },
             ocr_section_heading: self
                 .section_heading
@@ -347,8 +304,13 @@ impl Row {
             ocr_mapping_note: None,
             ocr_normalization: None,
         };
-        self.proposal
-            .apply(&mut item, catalog, self.result_kind == "not_performed");
+        apply_proposal(
+            &mut item,
+            catalog,
+            self.metric_id,
+            self.new_item,
+            self.review_note,
+        );
         if !laboratory::is_administrative_name(&item.raw_name) {
             item.validate(page).map_err(|_| "invalid observation")?;
         }
@@ -357,100 +319,124 @@ impl Row {
 }
 
 impl Page {
-    fn collection_date(
-        &self,
-        previous: Option<&crate::documents::ReportCollectionDate>,
-        layer: Option<&str>,
-    ) -> Option<crate::documents::ReportCollectionDate> {
-        let mut collections = self
-            .document_dates
-            .iter()
-            .filter(|date| date.kind == "collection");
-        if self.page != 1 {
-            let previous = previous?;
-            return collections
-                .all(|date| date.date == previous.date)
-                .then(|| previous.clone());
-        }
-        let first = collections.next()?;
-        if collections.any(|other| other.date != first.date)
-            || self.observations.iter().any(|row| {
-                matches!(row["date_origin"].as_str(), Some("row" | "page_header"))
-                    && row["sampled_at"]
-                        .as_str()
-                        .is_some_and(|date| date != first.date)
+    fn parse(content: &str, requested: i64) -> Option<Self> {
+        let value = crate::provider::parse_json(content).ok()?;
+        let page: Self = match value {
+            Value::Array(rows) if rows.iter().all(Value::is_object) => Self {
+                schema_version: super::PromptVersion::V23.id().into(),
+                page: requested,
+                report_title: None,
+                source_name: None,
+                collection_dates: vec![],
+                observations: rows,
+                negative_thresholds: vec![],
+                warnings: vec!["The reply had no page envelope.".into()],
+            },
+            value => serde_json::from_value(value).ok()?,
+        };
+        (requested >= 1
+            && page.page == requested
+            && page.schema_version == super::PromptVersion::V23.id()
+            && page.observations.len() <= 2000
+            && page.collection_dates.len() <= 8
+            && page.warnings.len() <= 64
+            && page.warnings.iter().all(|s| nonempty(s, 1024)))
+        .then_some(page)
+    }
+
+    fn accepted_dates(&mut self, layer: Option<&str>) -> Vec<CollectionDate> {
+        self.collection_dates
+            .drain(..)
+            .filter_map(|value| {
+                let date = serde_json::from_value::<CollectionDate>(value)
+                    .ok()
+                    .filter(|d| d.supported(layer));
+                if date.is_none() {
+                    self.warnings
+                        .push("A collection date lacks printed evidence.".into());
+                }
+                date
             })
-        {
-            return None;
-        }
-        let cited = self.document_dates.iter().find(|date| {
-            date.kind == "collection"
-                && layer
-                    .filter(|text| !text.trim().is_empty())
-                    .is_none_or(|text| contains_quote(text, &date.quote))
-        })?;
-        Some(crate::documents::ReportCollectionDate {
-            date: first.date.clone(),
-            source_page: 1,
-            source_quote: cited.quote.clone(),
-        })
+            .collect()
     }
 }
 
+fn page_date<'a>(
+    dates: &'a [CollectionDate],
+    previous: Option<&'a ReportCollectionDate>,
+    warnings: &mut Vec<String>,
+) -> Option<&'a str> {
+    let Some(first) = dates.first() else {
+        return previous.map(|d| d.date.as_str());
+    };
+    if dates.iter().all(|d| d.date == first.date) {
+        return Some(&first.date);
+    }
+    warnings.push(
+        "This page has more than one collection date; rows without their own date need review."
+            .into(),
+    );
+    None
+}
+
 pub(super) fn decode(
-    text: &str,
+    content: &str,
     page: i64,
     catalog: &MetricCatalog,
-    evidence: &crate::documents::PageEvidence,
+    evidence: &PageEvidence,
     dates: &mut super::PageDates,
 ) -> Option<ExtractedPage> {
-    let mut data: Page = crate::provider::parse_json(text).ok()?;
-    if data.page != page
-        || page < 1
-        || data.schema_version != super::PromptVersion::V23.id()
-        || data.observations.len() > 2000
-        || data.warnings.len() > 64
-        || data.warnings.iter().any(|s| !nonempty(s, 1024))
-        || data.document_dates.len() > 16
-        || !data.document_dates.iter().all(DocumentDate::valid)
-    {
-        return None;
-    }
-    dates.collection = data.collection_date(
+    let mut data = Page::parse(content, page)?;
+    let collections = data.accepted_dates(evidence.text_layer.as_ref().map(|l| l.text.as_str()));
+    dates.page_date = page_date(
+        &collections,
         evidence.report_collection_date.as_ref(),
-        evidence.text_layer.as_ref().map(|l| l.text.as_str()),
-    );
-    if page > 1 && evidence.report_collection_date.is_some() && dates.collection.is_none() {
-        data.warnings.push(
-            "The collection date on this page differs from the report collection date.".into(),
-        );
-    }
-    let mut observations = Vec::new();
+        &mut data.warnings,
+    )
+    .map(str::to_owned);
+    let mut rows = Vec::with_capacity(data.observations.len());
     for (index, value) in data.observations.into_iter().enumerate() {
-        let block_fill = page == 1 && value["date_origin"] != "none";
         let row = serde_json::from_value::<Row>(value)
             .map_err(|_| "invalid structure")
             .and_then(|row| {
-                row.project(
-                    page,
-                    catalog,
-                    &data.document_dates,
-                    evidence.text_layer.as_ref(),
-                    &mut data.warnings,
-                    index + 1,
-                )
+                row.project(page, catalog, &collections, &mut data.warnings, index + 1)
             });
-        match row {
-            Ok(item) => {
-                if block_fill {
-                    dates.blocked_fill.insert(observations.len());
-                }
-                observations.push(item);
-            }
-            Err(reason) => data
-                .warnings
-                .push(format!("Row {} could not be read: {reason}", index + 1)),
+        if let Err(reason) = &row {
+            data.warnings
+                .push(format!("Row {} could not be read: {reason}", index + 1));
         }
+        rows.push(row.ok());
+    }
+    for value in data.negative_thresholds {
+        let applied = serde_json::from_value::<Threshold>(value)
+            .ok()
+            .is_some_and(|threshold| {
+                threshold
+                    .row
+                    .checked_sub(1)
+                    .and_then(|i| rows.get_mut(i))
+                    .and_then(Option::as_mut)
+                    .is_some_and(|item| threshold.append(item))
+            });
+        if !applied {
+            data.warnings
+                .push("Ignored an invalid negative threshold.".into());
+        }
+    }
+    let observations: Vec<_> = rows.into_iter().flatten().collect();
+    if page == 1
+        && let Some(first) = collections.first()
+        && dates.page_date.is_some()
+        && observations
+            .iter()
+            .filter_map(|row| row.sampled_at.as_ref())
+            .all(|date| *date == first.date)
+    {
+        dates.collection = Some(ReportCollectionDate {
+            date: first.date.clone(),
+            source_page: page,
+            source_quote: first.quote.clone(),
+        });
     }
     Some(ExtractedPage {
         report_title: data.report_title,
@@ -463,34 +449,27 @@ pub(super) fn decode(
 pub(super) fn validation_issues(
     content: &str,
     page: i64,
-    previous: Option<&crate::documents::ReportCollectionDate>,
+    previous: Option<&ReportCollectionDate>,
     layer: Option<&str>,
 ) -> Option<Vec<Value>> {
-    let data: Page = crate::provider::parse_json(content).ok()?;
-    if data.schema_version != super::PromptVersion::V23.id() || data.page != page {
-        return None;
-    }
-    let can_fill = data.document_dates.iter().all(DocumentDate::valid)
-        && data.collection_date(previous, layer).is_some();
-    let mut issues = super::validation_issues(content, page, can_fill);
-    for (index, value) in data.observations.into_iter().enumerate() {
-        let Ok(row) = serde_json::from_value::<Row>(value) else {
-            continue;
-        };
-        if laboratory::is_administrative_name(&row.raw_name) {
-            continue;
-        }
-        if row.date_supported(&data.document_dates, layer)
-            || (can_fill && (page != 1 || row.date_origin == "none"))
+    let mut data = Page::parse(content, page)?;
+    let dates = data.accepted_dates(layer);
+    let can_fill = page_date(&dates, previous, &mut data.warnings).is_some();
+    for row in &mut data.observations {
+        if row.is_object()
+            && !date_supported(
+                row["sampled_at"].as_str(),
+                row["date_printed"].as_str(),
+                row["quote"].as_str().unwrap_or(""),
+                &dates,
+            )
         {
-            continue;
-        }
-        if !issues
-            .iter()
-            .any(|i| i["field"] == "collection_date" && i["item_index"] == index + 1)
-        {
-            issues.push(serde_json::json!({"page":page,"item_index":index+1,"item_name":row.raw_name,"field":"collection_date","reason":"missing"}));
+            row["sampled_at"] = Value::Null;
         }
     }
-    Some(issues)
+    Some(super::observation_issues(
+        &data.observations,
+        page,
+        can_fill,
+    ))
 }

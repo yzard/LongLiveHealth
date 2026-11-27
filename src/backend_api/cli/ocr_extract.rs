@@ -233,10 +233,11 @@ impl Evaluation<'_> {
                 &serde_json::to_vec(&record)?,
             )?;
             println!(
-                "{} page {page} {} {} ms",
+                "{} page {page} {} {} ms, completion_tokens={}",
                 self.version.id(),
                 record["status"].as_str().unwrap_or("failed"),
-                record["elapsed_ms"]
+                record["elapsed_ms"],
+                record["usage"]["completion_tokens"]
             );
         }
         drop(scratch);

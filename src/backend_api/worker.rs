@@ -559,8 +559,13 @@ fn accept_rows(
     dates: &crate::ocr::PageDates,
 ) -> Result<AcceptedRows, AppError> {
     let mut valid = Vec::new();
-    let mut diagnostics =
-        crate::ocr::validation_issues(&page_output.content, page, dates.collection.is_some());
+    let mut diagnostics = crate::ocr::page_validation_issues(
+        Some(&page_output.prompt_version),
+        &page_output.content,
+        page,
+        evidence.report_collection_date.as_ref(),
+        evidence.text_layer.as_ref().map(|l| l.text.as_str()),
+    );
     let incomplete = !diagnostics.is_empty();
     let mut page_failed = evidence.error_code.is_some() || incomplete;
     let mut failed = incomplete;
@@ -580,10 +585,9 @@ fn accept_rows(
             .sampled_at
             .as_ref()
             .is_none_or(|date| date.trim().is_empty())
-            && !dates.blocked_fill.contains(&index)
-            && let Some(collection) = &dates.collection
+            && let Some(date) = &dates.page_date
         {
-            observation.sampled_at = Some(collection.date.clone());
+            observation.sampled_at = Some(date.clone());
         }
         // Model-supplied IDs are not trusted. The shared deterministic catalog
         // derives resolved_metric_id while retaining the printed payload.

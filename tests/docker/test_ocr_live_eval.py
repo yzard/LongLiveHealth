@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ocr_live_eval import Counts, evaluate, identity, match_page
+from ocr_live_eval import Counts, evaluate, identity, load_corrections, match_page
 
 
 def row(name: str, value: str, metric: str | None = None) -> dict:
@@ -76,7 +76,12 @@ class ScoringTests(unittest.TestCase):
             obs.write_text(
                 json.dumps(
                     [
-                        dict(report_id='fixture', status='submitted', payload_json=json.dumps(item))
+                        dict(
+                            report_id='fixture',
+                            observation_id=item['raw_name'],
+                            status='submitted',
+                            payload_json=json.dumps(item),
+                        )
                         for item in [row('A', '2'), second]
                     ]
                 )
@@ -102,7 +107,24 @@ class ScoringTests(unittest.TestCase):
                             elapsed_ms=150,
                         )
                         (directory / 'page-2.json').write_text(json.dumps(failed))
-            scores = evaluate(obs, reports, path, {'partial'})
+            scores = evaluate(obs, reports, path, {'partial'}, None)
+            self.assertEqual(scores['corrections_applied'], 0)
+            corrections = path / 'adjudications.json'
+            change = dict(
+                observation_id='A', field='reference_range', value='Negative', evidence='Printed range on page 1'
+            )
+            corrections.write_text(json.dumps([change]))
+            corrected = evaluate(obs, reports, path, {'partial'}, corrections)
+            self.assertEqual(corrected['corrections_applied'], 1)
+            self.assertEqual(corrected['versions']['v23']['runs']['run-1']['reference_range'], 0)
+            self.assertEqual(scores['versions']['v23']['runs']['run-1']['reference_range'], 1)
+            self.assertNotIn('reference_range', json.loads(json.loads(obs.read_text())[0]['payload_json']))
+            corrections.write_text(json.dumps([change, change]))
+            with self.assertRaisesRegex(ValueError, 'Duplicate correction'):
+                load_corrections(corrections)
+            corrections.write_text(json.dumps([dict(change, observation_id='missing')]))
+            with self.assertRaisesRegex(ValueError, 'No submitted observation'):
+                evaluate(obs, reports, path, set(), corrections)
             stats = scores['versions']['v23']
             self.assertEqual(stats['runs']['run-1']['precision_approx'], 0.5)
             self.assertEqual(stats['runs']['run-2']['recall'], 0.5)
@@ -111,6 +133,9 @@ class ScoringTests(unittest.TestCase):
             self.assertEqual(stats['runs']['run-2']['invalid_pages'], 1)
             self.assertEqual(stats['runs']['run-2']['length_pages'], 1)
             self.assertEqual(stats['runs']['run-2']['p95_elapsed_ms'], 150)
+            timings = stats['reports']['fixture']['runs']['run-2']['page_timings']
+            self.assertEqual(timings[0], dict(page=1, elapsed_ms=100, completion_tokens=4))
+            self.assertEqual(timings[1], dict(page=2, elapsed_ms=150, completion_tokens=None))
             self.assertEqual(stats['coverage']['run-1']['missing_pages'], dict(fixture=[2], partial=[1]))
             self.assertEqual([d['extras_delta'] for d in scores['extras_comparison']], [1, 1])
 

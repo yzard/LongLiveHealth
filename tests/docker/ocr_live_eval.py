@@ -109,12 +109,20 @@ def model_proposals(content: str | None) -> dict:
         return proposals
     rows = data.get('observations') if isinstance(data, dict) else data
     for row in rows if isinstance(rows, list) else ():
-        if isinstance(row, dict) and isinstance(row.get('source'), dict):
+        if not isinstance(row, dict):
+            continue
+        if 'quote' in row:
+            quote = row['quote']
+            metric = row.get('metric_id')
+        elif isinstance(row.get('source'), dict):
+            quote = row['source'].get('quote')
             proposal = row.get('proposal')
             metric = proposal.get('metric_id') if isinstance(proposal, dict) else row.get('ocr_metric_candidate')
-            key = (row.get('raw_name'), row.get('raw_result'), row['source'].get('quote'))
-            if all(isinstance(value, str) for value in key):
-                proposals[key].append(metric)
+        else:
+            continue
+        key = (row.get('raw_name'), row.get('raw_result'), quote)
+        if all(isinstance(value, str) for value in key):
+            proposals[key].append(metric)
     return proposals
 
 
@@ -226,7 +234,46 @@ def read_json(path: Path) -> object:
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str]) -> dict:
+def load_corrections(path: Path | None) -> dict[str, dict]:
+    corrections = {}
+    if path is None:
+        return corrections
+    entries = read_json(path)
+    if not isinstance(entries, list):
+        raise ValueError('Expected a list of ground-truth corrections')
+    for entry in entries:
+        observation = entry['observation_id']
+        field = entry['field']
+        value = entry['value']
+        if not isinstance(observation, str) or not observation.strip():
+            raise ValueError('Correction requires an observation ID')
+        if field not in (
+            'raw_name',
+            'raw_lab_code',
+            'raw_result',
+            'raw_unit',
+            'reference_range',
+            'report_flag',
+            'sampled_at',
+            'metric_id',
+        ):
+            raise ValueError(f'Unknown correction field: {field}')
+        if not isinstance(entry['evidence'], str) or not entry['evidence'].strip():
+            raise ValueError('Correction requires printed evidence')
+        if value is not None and not isinstance(value, str):
+            raise ValueError('Correction value must be text or null')
+        if field in ('raw_name', 'raw_result') and not value:
+            raise ValueError(f'{field} requires a value')
+        fields = corrections.setdefault(observation, {})
+        if field in fields:
+            raise ValueError(f'Duplicate correction for {observation}, {field}')
+        fields[field] = value
+    return corrections
+
+
+def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str], corrections: Path | None) -> dict:
+    pending = load_corrections(corrections)
+    corrections_applied = 0
     manifest = {r['report_id']: r['page_count'] for r in read_json(reports)}
     if unknown := excluded - manifest.keys():
         raise ValueError(f'Unknown precision exclusions: {sorted(unknown)}')
@@ -235,12 +282,17 @@ def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str]) 
         if item.get('status') != 'submitted':
             continue
         row = json.loads(item['payload_json'])
+        changes = pending.pop(item.get('observation_id'), {})
+        row.update(changes)
+        corrections_applied += len(changes)
         report = item['report_id']
         page = row['source']['page']
         if not 1 <= page <= manifest[report]:
             raise ValueError('Ground truth page outside report')
         by_page[report, page].append(row)
 
+    if pending:
+        raise ValueError(f'No submitted observation for correction: {sorted(pending)}')
     versions, extras, scopes = {}, {}, {}
     for version in ('v22', 'v23'):
         report_scores, overall = {}, defaultdict(Counts)
@@ -250,7 +302,7 @@ def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str]) 
             if report not in manifest or not re.fullmatch(r'run-[1-9][0-9]*', run):
                 raise ValueError(f'Unknown report or run: {directory}')
             counts = Counts()
-            pages, models, unmatched = [], set(), []
+            timings, models, unmatched = [], set(), []
             for path in sorted(directory.glob('page-*.json')):
                 match = PAGE_FILE.fullmatch(path.name)
                 if not match:
@@ -265,7 +317,13 @@ def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str]) 
                     raise ValueError(f'Page metadata differs from its path: {path}')
                 if any(row['source']['page'] != page for row in data['candidates']):
                     raise ValueError(f'Candidate on wrong page: {path}')
-                pages.append(page)
+                timings.append(
+                    dict(
+                        page=page,
+                        elapsed_ms=data['elapsed_ms'],
+                        completion_tokens=(data['usage'] or {}).get('completion_tokens'),
+                    )
+                )
                 models.add(data['model'])
                 for row in counts.add_page(data, by_page[report, page], report not in excluded):
                     unmatched.append(
@@ -276,13 +334,16 @@ def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str]) 
                             raw_unit=row.get('raw_unit'),
                         )
                     )
-            if not pages:
+            if not timings:
                 raise ValueError(f'Run has no page records: {directory}')
-            pages.sort()
+            timings.sort(key=lambda entry: entry['page'])
+            pages = [entry['page'] for entry in timings]
             extras[version, report, run] = unmatched
             scopes[version, report, run] = pages
             entry = report_scores.setdefault(report, dict(runs={}, expected_pages=manifest[report]))
-            entry['runs'][run] = dict(metrics=counts.metrics(), pages=pages, models=sorted(models))
+            entry['runs'][run] = dict(
+                metrics=counts.metrics(), pages=pages, page_timings=timings, models=sorted(models)
+            )
             overall[run].merge(counts)
         if overall:
             for entry in report_scores.values():
@@ -336,6 +397,7 @@ def evaluate(observations: Path, reports: Path, runs: Path, excluded: set[str]) 
         )
     return dict(
         versions=versions,
+        corrections_applied=corrections_applied,
         extras_comparison=comparisons,
         excluded_precision=sorted(excluded),
         coverage='Scores use recorded pages. Failed pages contribute zero candidates. Compare runs with identical coverage and model.',
@@ -347,13 +409,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('observations', 'reports', 'runs', 'out'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--corrections', type=Path, help='Private JSON file of ground-truth corrections')
     parser.add_argument('--exclude-precision', action='append', default=[])
     args = parser.parse_args()
     destination = args.out.resolve()
     if destination.is_relative_to(Path(__file__).resolve().parents[2]):
         parser.error('Write private scores outside the repository')
     try:
-        scores = evaluate(args.observations, args.reports, args.runs, set(args.exclude_precision))
+        scores = evaluate(args.observations, args.reports, args.runs, set(args.exclude_precision), args.corrections)
         destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Keep an interrupted write from replacing a complete private score.
         with tempfile.TemporaryDirectory(dir=destination.parent) as temp:

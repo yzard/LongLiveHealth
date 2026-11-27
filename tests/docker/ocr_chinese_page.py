@@ -45,6 +45,8 @@ def validate(page: dict) -> None:
     printed = raw['observations']
     if page['status_code'] != 200 or len(printed) != len(ROWS) or len(candidates) != len(ROWS):
         raise ValueError('Expected four decoded Chinese result rows')
+    if {entry['date'] for entry in raw['collection_dates']} != {DATE} or page['report_collection_date']['date'] != DATE:
+        raise ValueError('Expected the specimen collection date from the printed header')
     for row in ROWS:
         name, result, _, _, flag = row
         candidate = next((c for c in candidates if c['raw_name'] == name), {})
@@ -53,12 +55,12 @@ def validate(page: dict) -> None:
             candidate.get('raw_result') != result
             or (candidate.get('report_flag') or '') != flag
             or candidate.get('sampled_at') != DATE
-            or source.get('sampled_at') != DATE
-            or source.get('date_origin') != 'page_header'
+            or source.get('sampled_at') is not None
+            or source.get('date_printed') is not None
         ):
             raise ValueError(f'Incorrect result, flag, or collection date for synthetic row {name}')
-        if result == '未检测' and source.get('result_kind') != 'not_performed':
-            raise ValueError('Missing not_performed classification')
+        if result == '未检测' and candidate.get('ocr_mapping_note') != 'No measurement was performed.':
+            raise ValueError('Missing review note for the unperformed test')
         if (
             result == '阴性'
             and 'Reported negative threshold: <0.1 mg/dL' not in (candidate.get('notes') or '').splitlines()
