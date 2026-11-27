@@ -19,7 +19,7 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
         let mut pages = ReportPages::default();
         for page in 1..=4 {
             let mut evidence = pages.evidence(&cpu, source, page, false).await.unwrap();
-            let report_date = !matches!(
+            let has_report_collection_date = !matches!(
                 scenario,
                 "missing evidence"
                     | "wrong year"
@@ -29,7 +29,7 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
             );
             assert_eq!(
                 evidence.report_collection_date.is_some(),
-                page > 1 && report_date
+                page > 1 && has_report_collection_date
             );
             let printed = "11/27/2024 09:01:00";
             let quote = format!("Collected Date: {printed}");
@@ -97,8 +97,11 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 } else {
                     assert_eq!(output.observations[1].sampled_at.as_deref(), second_date);
                 }
-                if report_date {
-                    assert_eq!(pages.collection.as_ref().unwrap().source_quote, quote);
+                if has_report_collection_date {
+                    assert_eq!(
+                        pages.report_collection_date.as_ref().unwrap().source_quote,
+                        quote
+                    );
                 }
                 if matches!(scenario, "missing evidence" | "wrong year") {
                     assert!(

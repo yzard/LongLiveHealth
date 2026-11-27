@@ -280,7 +280,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
                 job,
                 source,
                 pages
-                    .collection
+                    .report_collection_date
                     .as_ref()
                     .map(|collection| collection.date.as_str()),
                 &metadata,
@@ -425,7 +425,7 @@ async fn reconcile_page(
 
 #[derive(Default)]
 pub(crate) struct ReportPages {
-    collection: Option<crate::documents::ReportCollectionDate>,
+    report_collection_date: Option<crate::documents::ReportCollectionDate>,
 }
 
 impl ReportPages {
@@ -441,7 +441,7 @@ impl ReportPages {
         } else {
             PageEvidence::image()
         };
-        evidence.report_collection_date = self.collection.clone();
+        evidence.report_collection_date = self.report_collection_date.clone();
         Ok(evidence)
     }
 
@@ -452,12 +452,13 @@ impl ReportPages {
         evidence: &PageEvidence,
     ) -> &'static str {
         if page == 1 {
-            self.collection.clone_from(&output.report_date);
+            self.report_collection_date
+                .clone_from(&output.report_collection_date);
         }
         let mut needs_review = evidence.error_code.is_some() || !output.warnings.is_empty();
         for row in &mut output.observations {
             if row.sampled_at.is_none() {
-                row.sampled_at.clone_from(&output.page_date);
+                row.sampled_at.clone_from(&output.page_collection_date);
             }
             needs_review |= row
                 .ocr_mapping_note

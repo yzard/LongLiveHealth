@@ -69,7 +69,7 @@ pub(super) async fn run(data_dir: &Path, args: Arguments) -> Result<(), AppError
                 }
                 warnings = output.warnings;
                 diagnostics = output.diagnostics;
-                report_collection_date = output.report_date;
+                report_collection_date = output.report_collection_date;
             }
             Ok::<_, AppError>(response)
         }

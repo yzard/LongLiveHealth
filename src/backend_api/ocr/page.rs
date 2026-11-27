@@ -374,7 +374,7 @@ impl Page {
     }
 }
 
-fn page_date<'a>(
+fn page_collection_date<'a>(
     dates: &'a [CollectionDate],
     previous: Option<&'a str>,
     warnings: &mut Vec<String>,
@@ -400,7 +400,7 @@ pub(super) fn decode(
 ) -> Option<ExtractedPage> {
     let mut data = Page::parse(content, page)?;
     let collections = data.accepted_dates(evidence.text_layer.as_ref().map(|l| l.text.as_str()));
-    let page_date = page_date(
+    let page_collection_date = page_collection_date(
         &collections,
         evidence
             .report_collection_date
@@ -409,7 +409,7 @@ pub(super) fn decode(
         &mut data.warnings,
     )
     .map(str::to_owned);
-    let diagnostics = data.diagnostics(&collections, page_date.is_some());
+    let diagnostics = data.diagnostics(&collections, page_collection_date.is_some());
     let mut rows = Vec::with_capacity(data.observations.len());
     for (index, value) in data.observations.into_iter().enumerate() {
         let row = serde_json::from_value::<Row>(value)
@@ -440,11 +440,11 @@ pub(super) fn decode(
         }
     }
     let mut observations: Vec<_> = rows.into_iter().flatten().collect();
-    let report_date = collections
+    let report_collection_date = collections
         .first()
         .filter(|first| {
             page == 1
-                && page_date.is_some()
+                && page_collection_date.is_some()
                 && observations
                     .iter()
                     .filter_map(|row| row.sampled_at.as_ref())
@@ -462,8 +462,8 @@ pub(super) fn decode(
         observations,
         warnings: data.warnings,
         diagnostics,
-        page_date,
-        report_date,
+        page_collection_date,
+        report_collection_date,
     })
 }
 
@@ -475,6 +475,6 @@ pub(super) fn validation_issues(
 ) -> Option<Vec<Value>> {
     let mut data = Page::parse(content, page)?;
     let dates = data.accepted_dates(layer);
-    let can_fill = page_date(&dates, previous, &mut data.warnings).is_some();
+    let can_fill = page_collection_date(&dates, previous, &mut data.warnings).is_some();
     Some(data.diagnostics(&dates, can_fill))
 }

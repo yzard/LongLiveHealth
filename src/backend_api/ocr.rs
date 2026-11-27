@@ -20,9 +20,9 @@ pub(crate) struct ExtractedPage {
     pub(crate) warnings: Vec<String>,
     pub(crate) diagnostics: Vec<Value>,
     #[serde(skip)]
-    pub(crate) page_date: Option<String>,
+    pub(crate) page_collection_date: Option<String>,
     #[serde(skip)]
-    pub(crate) report_date: Option<crate::documents::ReportCollectionDate>,
+    pub(crate) report_collection_date: Option<crate::documents::ReportCollectionDate>,
 }
 
 #[derive(Default)]
@@ -300,7 +300,7 @@ pub fn decode(
         );
         let warnings = crate::laboratory::subcount_warnings(
             rows.observations.iter(),
-            rows.page_date.as_deref(),
+            rows.page_collection_date.as_deref(),
         );
         for (row, warning) in rows.observations.iter_mut().zip(warnings) {
             if warning.is_some() {
