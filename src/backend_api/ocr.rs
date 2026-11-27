@@ -1,120 +1,29 @@
-mod v23;
+mod page;
 use crate::{
     error::AppError, laboratory::LlhBloodTestItem, provider::Completion,
     reports::ImportedBloodTestItem,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum PromptVersion {
-    V22,
-    V23,
-}
+pub const PROMPT_VERSION: &str = "laboratory-page-v23";
 
-pub const PRODUCTION: PromptVersion = PromptVersion::V23;
-
-impl PromptVersion {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::V22 => "laboratory-page-v22",
-            Self::V23 => "laboratory-page-v23",
-        }
-    }
-    fn system_prompt(self) -> &'static str {
-        match self {
-            Self::V22 => include_str!("prompts/laboratory.txt"),
-            Self::V23 => &v23::SYSTEM_PROMPT,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 pub(crate) struct ExtractedPage {
     pub(crate) report_title: Option<String>,
     pub(crate) source_name: Option<String>,
     pub(crate) observations: Vec<ImportedBloodTestItem>,
     pub(crate) warnings: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ModelPage {
-    Report(ExtractedPage),
-    Observations(Vec<ImportedBloodTestItem>),
-}
-
-impl ModelPage {
-    fn parse(text: &str) -> Option<ExtractedPage> {
-        let mut page = crate::provider::parse_json::<Value>(text).ok()?;
-        let rows = match &mut page {
-            Value::Array(rows) => Some(rows),
-            Value::Object(object) => object.get_mut("observations")?.as_array_mut(),
-            _ => None,
-        }?;
-        let mut invalid_hints = 0;
-        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
-            let new_metric =
-                discard_invalid_hint::<crate::reports::NewMetric>(row, "ocr_new_metric");
-            let normalization =
-                discard_invalid_hint::<crate::reports::OcrNormalization>(row, "ocr_normalization");
-            invalid_hints += usize::from(new_metric || normalization);
-        }
-        let mut parsed = serde_json::from_value::<Self>(page)
-            .ok()?
-            .into_extracted_page();
-        if invalid_hints > 0 {
-            parsed.warnings.push(format!(
-                "Ignored optional OCR suggestions with an invalid format on {invalid_hints} result rows."
-            ));
-        }
-        Some(parsed)
-    }
-
-    fn into_extracted_page(self) -> ExtractedPage {
-        match self {
-            Self::Report(report) => report,
-            Self::Observations(observations) => ExtractedPage {
-                report_title: None,
-                source_name: None,
-                observations,
-                warnings: vec!["The model returned result rows without page metadata.".into()],
-            },
-        }
-    }
-}
-
-fn discard_invalid_hint<T: DeserializeOwned>(
-    row: &mut serde_json::Map<String, Value>,
-    key: &str,
-) -> bool {
-    if row
-        .get(key)
-        .is_some_and(|hint| !hint.is_null() && T::deserialize(hint).is_err())
-    {
-        row.remove(key);
-        return true;
-    }
-    false
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ExtractionResponse {
-    pub report_title: Option<String>,
-    pub source_name: Option<String>,
-    pub model: String,
-    pub engine: String,
-    pub prompt_version: String,
-    pub content: String,
-    pub raw_response_body: String,
-    pub observations: Vec<ImportedBloodTestItem>,
-    pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub(crate) diagnostics: Vec<Value>,
+    #[serde(skip)]
+    pub(crate) page_date: Option<String>,
+    #[serde(skip)]
+    pub(crate) report_date: Option<crate::documents::ReportCollectionDate>,
 }
 
 #[derive(Default)]
@@ -225,14 +134,19 @@ pub(crate) async fn database_metrics(
     }))
 }
 
+#[derive(Serialize)]
 pub struct DecodedCompletion {
-    pub reply: Completion,
-    pub(crate) dates: PageDates,
-}
-
-pub(crate) struct PageDates {
-    pub collection: Option<crate::documents::ReportCollectionDate>,
-    pub page_date: Option<String>,
+    #[serde(skip)]
+    pub status_code: u16,
+    pub(crate) model: String,
+    engine: &'static str,
+    prompt_version: &'static str,
+    pub(crate) content: Option<String>,
+    pub(crate) raw_response_body: String,
+    #[serde(flatten)]
+    pub(crate) page: Option<ExtractedPage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<Value>,
 }
 
 pub(crate) async fn extract(
@@ -242,7 +156,6 @@ pub(crate) async fn extract(
     bytes: Vec<u8>,
     evidence: &crate::documents::PageEvidence,
     catalog_metrics: Arc<MetricCatalog>,
-    version: PromptVersion,
 ) -> Result<DecodedCompletion, AppError> {
     let budget = config.extraction.image_pixel_budget;
     let maximum_image_pixels = config.storage.maximum_image_pixels;
@@ -251,7 +164,7 @@ pub(crate) async fn extract(
     let decode_evidence = evidence.clone();
     let messages = cpu
         .run_background(move || {
-            version.prepare_messages(
+            prepare_messages(
                 page,
                 &bytes,
                 &page_evidence,
@@ -269,99 +182,102 @@ pub(crate) async fn extract(
     let reply = crate::provider::complete_once(&provider, messages).await?;
     let model = provider.model.clone();
     cpu.run_background(move || {
-        version.decode(reply, &model, page, &catalog_metrics, &decode_evidence)
+        Ok(decode(
+            reply,
+            &model,
+            page,
+            &catalog_metrics,
+            &decode_evidence,
+        ))
     })
     .await
 }
 
-impl PromptVersion {
-    pub fn prepare_messages(
-        self,
-        page: i64,
-        bytes: &[u8],
-        evidence: &crate::documents::PageEvidence,
-        pixel_budget: u64,
-        maximum_pixels: u64,
-        catalog: &MetricCatalog,
-    ) -> Result<serde_json::Value, AppError> {
-        use base64::Engine;
-        use image::ImageDecoder;
-        use std::io::Cursor;
-        let mut reader = image::ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|_| AppError::Invalid("Invalid page image"))?;
-        if !matches!(
-            reader.format(),
-            Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
-        ) {
-            return Err(AppError::Invalid("Inline PNG or JPEG required"));
-        }
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(maximum_pixels.saturating_mul(8));
-        reader.limits(limits);
-        let mut decoder = reader
-            .into_decoder()
-            .map_err(|_| AppError::Invalid("Cannot decode page image"))?;
-        let (width, height) = decoder.dimensions();
-        if u64::from(width) * u64::from(height) > maximum_pixels {
-            return Err(AppError::TooLarge);
-        }
-        let orientation = decoder
-            .orientation()
-            .map_err(|_| AppError::Invalid("Cannot read page orientation"))?;
-        let mut image = image::DynamicImage::from_decoder(decoder)
-            .map_err(|_| AppError::Invalid("Cannot decode page image"))?;
-        image.apply_orientation(orientation);
-        let scale = (pixel_budget as f64 / (f64::from(image.width()) * f64::from(image.height())))
-            .sqrt()
-            .min(1.);
-        if scale < 1. {
-            image = image.resize_exact(
-                (f64::from(image.width()) * scale).floor().max(1.) as u32,
-                (f64::from(image.height()) * scale).floor().max(1.) as u32,
-                image::imageops::FilterType::Lanczos3,
-            );
-        }
-        let mut png = Cursor::new(Vec::new());
-        image
-            .write_to(&mut png, image::ImageFormat::Png)
-            .map_err(|_| AppError::Invalid("Cannot encode page image"))?;
-        let text_layer = &evidence.text_layer;
-        let printed_loinc_names: BTreeMap<_, _> = text_layer
-            .iter()
-            .flat_map(|layer| {
-                layer
-                    .text
-                    .split(|character: char| !character.is_ascii_digit() && character != '-')
-            })
-            .filter_map(|code| crate::loinc::long_common_name(code).map(|name| (code, name)))
-            .take(256)
-            .collect();
-        let laboratory_metric_catalog = crate::laboratory::ocr_metric_catalog(
-            &catalog.metrics,
-            &catalog.loinc_codes,
-            &catalog.printed_aliases,
-        );
-        let catalog_loinc_names: BTreeMap<_, _> = laboratory_metric_catalog
-            .iter()
-            .flat_map(|entry| entry.4.iter().copied())
-            .filter_map(|code| crate::loinc::long_common_name(code).map(|name| (code, name)))
-            .collect();
-        let evidence = json!({
-            "page": page,
-            "text_layer": text_layer,
-            "report_collection_date": evidence.report_collection_date,
-            "printed_loinc_names": printed_loinc_names,
-            "catalog_loinc_names": catalog_loinc_names,
-            "source_qualified_aliases": crate::laboratory_names::SOURCE_QUALIFIED_ALIASES,
-            "laboratory_metric_catalog": laboratory_metric_catalog,
-            "browse_metric_index": catalog.browse_metric_index,
-        });
-        Ok(json!([
-            {"role":"system","content":self.system_prompt()},
-            {"role":"user","content":[{"type":"text","text":evidence.to_string()},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(png.into_inner()))}}]}
-        ]))
+pub fn prepare_messages(
+    page: i64,
+    bytes: &[u8],
+    evidence: &crate::documents::PageEvidence,
+    pixel_budget: u64,
+    maximum_pixels: u64,
+    catalog: &MetricCatalog,
+) -> Result<serde_json::Value, AppError> {
+    use base64::Engine;
+    use image::ImageDecoder;
+    use std::io::Cursor;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| AppError::Invalid("Invalid page image"))?;
+    if !matches!(
+        reader.format(),
+        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+    ) {
+        return Err(AppError::Invalid("Inline PNG or JPEG required"));
     }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(maximum_pixels.saturating_mul(8));
+    reader.limits(limits);
+    let mut decoder = reader
+        .into_decoder()
+        .map_err(|_| AppError::Invalid("Cannot decode page image"))?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > maximum_pixels {
+        return Err(AppError::TooLarge);
+    }
+    let orientation = decoder
+        .orientation()
+        .map_err(|_| AppError::Invalid("Cannot read page orientation"))?;
+    let mut image = image::DynamicImage::from_decoder(decoder)
+        .map_err(|_| AppError::Invalid("Cannot decode page image"))?;
+    image.apply_orientation(orientation);
+    let scale = (pixel_budget as f64 / (f64::from(image.width()) * f64::from(image.height())))
+        .sqrt()
+        .min(1.);
+    if scale < 1. {
+        image = image.resize_exact(
+            (f64::from(image.width()) * scale).floor().max(1.) as u32,
+            (f64::from(image.height()) * scale).floor().max(1.) as u32,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
+    let mut png = Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|_| AppError::Invalid("Cannot encode page image"))?;
+    let text_layer = &evidence.text_layer;
+    let printed_loinc_names: BTreeMap<_, _> = text_layer
+        .iter()
+        .flat_map(|layer| {
+            layer
+                .text
+                .split(|character: char| !character.is_ascii_digit() && character != '-')
+        })
+        .filter_map(|code| crate::loinc::long_common_name(code).map(|name| (code, name)))
+        .take(256)
+        .collect();
+    let laboratory_metric_catalog = crate::laboratory::ocr_metric_catalog(
+        &catalog.metrics,
+        &catalog.loinc_codes,
+        &catalog.printed_aliases,
+    );
+    let catalog_loinc_names: BTreeMap<_, _> = laboratory_metric_catalog
+        .iter()
+        .flat_map(|entry| entry.4.iter().copied())
+        .filter_map(|code| crate::loinc::long_common_name(code).map(|name| (code, name)))
+        .collect();
+    let evidence = json!({
+        "page": page,
+        "text_layer": text_layer,
+        "report_collection_date": evidence.report_collection_date,
+        "printed_loinc_names": printed_loinc_names,
+        "catalog_loinc_names": catalog_loinc_names,
+        "source_qualified_aliases": crate::laboratory_names::SOURCE_QUALIFIED_ALIASES,
+        "laboratory_metric_catalog": laboratory_metric_catalog,
+        "browse_metric_index": catalog.browse_metric_index,
+    });
+    Ok(json!([
+        {"role":"system","content":page::SYSTEM_PROMPT.as_str()},
+        {"role":"user","content":[{"type":"text","text":evidence.to_string()},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",base64::engine::general_purpose::STANDARD.encode(png.into_inner()))}}]}
+    ]))
 }
 
 fn sanitize_metadata(
@@ -385,148 +301,54 @@ fn sanitize_metadata(
     }
 }
 
-impl PromptVersion {
-    pub fn decode(
-        self,
-        reply: Completion,
-        model: &str,
-        page: i64,
-        catalog: &MetricCatalog,
-        evidence: &crate::documents::PageEvidence,
-    ) -> Result<DecodedCompletion, AppError> {
-        let catalog_metrics = &catalog.metrics;
-        let parsed = serde_json::from_str::<serde_json::Value>(&reply.response_body).ok();
-        let choice = parsed.as_ref().and_then(|v| v["choices"].get(0));
-        let content = choice.and_then(|v| v["message"]["content"].as_str());
-        let mut envelope = json!({"model":model,"engine":"strata","prompt_version":self.id(),"content":content,"raw_response_body":reply.response_body});
-        let mut status = reply.status_code;
-        let mut dates = PageDates {
-            collection: evidence.report_collection_date.clone(),
-            page_date: evidence
-                .report_collection_date
-                .as_ref()
-                .map(|d| d.date.clone()),
-        };
-        if (200..300).contains(&status) {
-            let rows = content.and_then(|text| match self {
-                Self::V22 => ModelPage::parse(text),
-                Self::V23 => v23::decode(text, page, catalog, evidence, &mut dates),
-            });
-            let valid = choice.is_some_and(|c| c["finish_reason"] == "stop")
-                && rows.as_ref().is_some_and(|p| {
-                    p.observations.len() <= 2000
-                        && p.observations.iter().all(|o| {
-                            o.metric_id.is_none()
-                                && o.unmapped_choice.is_none()
-                                && o.source.page == page
-                        })
-                        && p.warnings.iter().all(|s| s.len() <= 4096)
-                });
-            if valid {
-                let mut rows = rows.expect("validated structured response");
-                sanitize_metadata(
-                    &mut rows.report_title,
-                    &mut rows.source_name,
-                    &mut rows.warnings,
-                );
-                if self == Self::V22 {
-                    validate_v22_hints(&mut rows.observations, catalog_metrics);
-                }
-                let warnings = crate::laboratory::subcount_warnings(rows.observations.iter());
-                for (observation, warning) in rows.observations.iter_mut().zip(warnings) {
-                    if let Some(warning) = warning {
-                        observation.ocr_normalization = None;
-                        observation.ocr_mapping_note = Some(warning);
-                    }
-                }
-                envelope["report_title"] = json!(rows.report_title);
-                envelope["source_name"] = json!(rows.source_name);
-                envelope["observations"] = serde_json::to_value(rows.observations)?;
-                envelope["warnings"] = json!(rows.warnings);
-            } else {
-                status = 422;
-                envelope["error"] = json!({"code":"invalid_structured_output"});
-            }
-        } else {
-            envelope["error"] = json!({"code":"inference_service_failed"});
-        }
-        Ok(DecodedCompletion {
-            reply: Completion {
-                response_body: envelope.to_string(),
-                status_code: status,
-            },
-            dates,
-        })
-    }
-}
-
-fn validate_v22_hints(
-    observations: &mut [ImportedBloodTestItem],
-    catalog_metrics: &[LlhBloodTestItem],
-) {
-    for observation in observations {
-        observation.ocr_section_heading =
-            observation.ocr_section_heading.take().filter(|heading| {
-                !heading.trim().is_empty()
-                    && heading.len() <= 160
-                    && !heading.chars().any(char::is_control)
-            });
-        observation.ocr_metric_candidate = observation
-            .ocr_metric_candidate
-            .take()
-            .filter(|id| crate::laboratory::known_ocr_metric(id, catalog_metrics));
-        let inferred = crate::laboratory::resolved_metric(observation);
-        let conflict = if crate::laboratory::test_code_conflicts(&observation.raw_name) {
-            Some("The printed test name and LOINC code identify different measurements.")
-        } else if inferred.is_none()
-            && let Some(id) = observation.ocr_metric_candidate.as_deref()
-            && !crate::laboratory::printed_units_compatible(
-                id,
-                crate::laboratory::metric_standard_unit(
-                    id,
-                    catalog_metrics.iter().find(|item| item.metric_id == id),
-                ),
-                observation,
-            )
-        {
-            Some("The printed unit is incompatible with the catalog metric.")
-        } else {
-            None
-        };
-        if let Some(message) = conflict {
-            observation.ocr_metric_candidate = None;
-            observation.ocr_new_metric = None;
-            if observation
-                .ocr_mapping_note
-                .as_deref()
-                .is_none_or(|note| note.trim().is_empty())
-            {
-                observation.ocr_mapping_note = Some(message.into());
-            }
-        } else {
-            if let Some(id) = inferred {
-                observation.ocr_metric_candidate = Some(id.to_owned());
-            }
-            if observation.ocr_metric_candidate.is_some()
-                || observation
-                    .ocr_new_metric
-                    .as_ref()
-                    .is_some_and(|proposal| !proposal.is_valid())
-            {
-                observation.ocr_new_metric = None;
+pub fn decode(
+    reply: Completion,
+    model: &str,
+    page: i64,
+    catalog: &MetricCatalog,
+    evidence: &crate::documents::PageEvidence,
+) -> DecodedCompletion {
+    let parsed = serde_json::from_str::<serde_json::Value>(&reply.response_body).ok();
+    let choice = parsed.as_ref().and_then(|v| v["choices"].get(0));
+    let content = choice.and_then(|v| v["message"]["content"].as_str());
+    let mut status_code = reply.status_code;
+    let mut output = None;
+    let error = if !(200..300).contains(&status_code) {
+        Some("inference_service_failed")
+    } else if let Some(mut rows) = choice
+        .filter(|c| c["finish_reason"] == "stop")
+        .and(content)
+        .and_then(|text| page::decode(text, page, catalog, evidence))
+    {
+        sanitize_metadata(
+            &mut rows.report_title,
+            &mut rows.source_name,
+            &mut rows.warnings,
+        );
+        let warnings = crate::laboratory::subcount_warnings(
+            rows.observations.iter(),
+            rows.page_date.as_deref(),
+        );
+        for (row, warning) in rows.observations.iter_mut().zip(warnings) {
+            if warning.is_some() {
+                row.ocr_mapping_note = warning;
             }
         }
-        if let Some(proposal) = observation.ocr_normalization.take()
-            && crate::laboratory::normalized(observation).is_some_and(|(value, unit)| {
-                use std::str::FromStr;
-                unit == proposal.unit
-                    && rust_decimal::Decimal::from_str(&proposal.result).is_ok_and(|proposed| {
-                        rust_decimal::Decimal::from_str(&value) == Ok(proposed)
-                    })
-            })
-        {
-            observation.ocr_normalization = Some(proposal);
-        }
+        output = Some(rows);
+        None
+    } else {
+        status_code = 422;
+        Some("invalid_structured_output")
+    };
+    DecodedCompletion {
+        status_code,
+        model: model.into(),
+        engine: "strata",
+        prompt_version: PROMPT_VERSION,
+        content: content.map(str::to_owned),
+        raw_response_body: reply.response_body,
+        page: output,
+        error: error.map(|code| json!({"code":code})),
     }
 }
 
@@ -534,11 +356,11 @@ pub(crate) fn page_validation_issues(
     version: Option<&str>,
     content: &str,
     page: i64,
-    previous: Option<&crate::documents::ReportCollectionDate>,
+    previous: Option<&str>,
     text: Option<&str>,
 ) -> Vec<Value> {
-    if version == Some(PromptVersion::V23.id())
-        && let Some(issues) = v23::validation_issues(content, page, previous, text)
+    if version == Some(PROMPT_VERSION)
+        && let Some(issues) = page::validation_issues(content, page, previous, text)
     {
         return issues;
     }
@@ -561,10 +383,15 @@ pub fn validation_issues(
     else {
         return Vec::new();
     };
-    observation_issues(items, page, has_report_collection_date)
+    observation_issues(items, page, has_report_collection_date, |_| true)
 }
 
-fn observation_issues(items: &[Value], page: i64, has_report_collection_date: bool) -> Vec<Value> {
+fn observation_issues(
+    items: &[Value],
+    page: i64,
+    has_report_collection_date: bool,
+    date_supported: impl Fn(&Value) -> bool,
+) -> Vec<Value> {
     let mut issues = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let name = item["raw_name"].as_str().unwrap_or("").trim();
@@ -578,6 +405,7 @@ fn observation_issues(items: &[Value], page: i64, has_report_collection_date: bo
         ] {
             let text = item[key]
                 .as_str()
+                .filter(|_| field != "collection_date" || date_supported(item))
                 .map(str::trim)
                 .filter(|text| !text.is_empty());
             let reason = match text {

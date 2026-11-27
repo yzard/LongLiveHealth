@@ -164,7 +164,7 @@ async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
         ]),
     )
     .unwrap();
-    let args = |out: &std::path::Path, version: &str, selection: &str| {
+    let args = |out: &std::path::Path, selection: &str| {
         Cli::try_parse_from([
             "llh",
             "--data-dir",
@@ -176,22 +176,34 @@ async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
             input.to_str().unwrap(),
             "--output",
             out.to_str().unwrap(),
-            "--prompt-version",
-            version,
             "--pages",
             selection,
         ])
     };
     let out = path.join("results");
-    assert!(args(&out, "v21", "1").is_err());
-    assert!(args(&out, "v22", "3-1").is_err());
-    assert!(run(args(&out, "v22", "4").unwrap()).await.is_err());
     assert!(
-        run(args(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), "v23", "1").unwrap())
+        Cli::try_parse_from([
+            "llh",
+            "--data-dir",
+            path.to_str().unwrap(),
+            "ocr-extract",
+            "--input",
+            "a",
+            "--output",
+            "b",
+            "--prompt-version",
+            "v22"
+        ])
+        .is_err()
+    );
+    assert!(args(&out, "3-1").is_err());
+    assert!(run(args(&out, "4").unwrap()).await.is_err());
+    assert!(
+        run(args(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), "1").unwrap())
             .await
             .is_err()
     );
-    run(args(&out, "v23", "1-3").unwrap()).await.unwrap();
+    run(args(&out, "1-3").unwrap()).await.unwrap();
     assert_eq!(*copies.lock().unwrap(), vec![1, 2, 3]);
     let run_path = out.join("v23/synthetic/run-1");
     for page in 1..=3 {

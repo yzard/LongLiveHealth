@@ -1,12 +1,11 @@
 use crate::documents::PageEvidence;
-use crate::ocr::ExtractionResponse;
+use crate::ocr::ExtractedPage;
 use crate::{
     app::AppState,
     authentication::{digest, now},
     database::{advance_revision_and_invalidate_exports, queries},
     error::AppError,
     jobs::ClaimedJob,
-    provider,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -175,14 +174,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
     let mut failed = false;
     let mut rescan_pages = Vec::new();
     let pdf = file.content_type == "application/pdf";
-    let mut pages = ReportPages::open(
-        &state.database.cpu,
-        &source,
-        pdf,
-        file.page_count,
-        crate::ocr::PRODUCTION,
-    )
-    .await?;
+    let mut pages = ReportPages::new(pdf);
     for page in 1..=file.page_count {
         let evidence = pages.evidence(&state.database.cpu, &source, page).await?;
         save_input(state, job, &run_id, page, &evidence).await?;
@@ -199,17 +191,11 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         .await;
         let mut identity = (None, None);
         let (candidates, content, model, status) = match page_output {
-            Ok((mut output, dates)) => {
-                let accepted =
-                    pages.accept(&mut output, page, file.page_count, &evidence, &dates)?;
-                failed |= accepted.failed;
+            Ok((mut output, content, model)) => {
+                let status = pages.accept(&mut output, page, &evidence);
+                failed |= !output.diagnostics.is_empty();
                 identity = (output.report_title, output.source_name);
-                (
-                    accepted.candidates,
-                    output.content,
-                    output.model,
-                    accepted.status,
-                )
+                (output.observations, content, model, status)
             }
             Err(_) => {
                 failed = true;
@@ -435,46 +421,27 @@ async fn reconcile_page(
 
 pub(crate) struct ReportPages {
     pdf: bool,
-    first: Option<PageEvidence>,
     collection: Option<crate::documents::ReportCollectionDate>,
 }
 
 impl ReportPages {
-    pub(crate) async fn open(
-        cpu: &crate::execution::CpuExecutor,
-        source: &Path,
-        pdf: bool,
-        count: i64,
-        version: crate::ocr::PromptVersion,
-    ) -> Result<Self, AppError> {
-        let first = if pdf {
-            Some(crate::documents::pdf_evidence(cpu, source, 1).await?)
-        } else {
-            None
-        };
-        let collection = match (version, &first) {
-            (crate::ocr::PromptVersion::V22, Some(evidence)) => {
-                crate::documents::pdf_collection_date(cpu, source, count, evidence).await?
-            }
-            _ => None,
-        };
-        Ok(Self {
+    pub(crate) fn new(pdf: bool) -> Self {
+        Self {
             pdf,
-            first,
-            collection,
-        })
+            collection: None,
+        }
     }
 
     pub(crate) async fn evidence(
-        &mut self,
+        &self,
         cpu: &crate::execution::CpuExecutor,
         source: &Path,
         page: i64,
     ) -> Result<PageEvidence, AppError> {
-        let mut evidence = match self.first.take() {
-            Some(first) if page == 1 => first,
-            _ if self.pdf => crate::documents::pdf_evidence(cpu, source, page).await?,
-            _ => PageEvidence::image(),
+        let mut evidence = if self.pdf {
+            crate::documents::pdf_evidence(cpu, source, page).await?
+        } else {
+            PageEvidence::image()
         };
         evidence.report_collection_date = self.collection.clone();
         Ok(evidence)
@@ -482,16 +449,40 @@ impl ReportPages {
 
     pub(crate) fn accept(
         &mut self,
-        output: &mut ExtractionResponse,
+        output: &mut ExtractedPage,
         page: i64,
-        count: i64,
         evidence: &PageEvidence,
-        dates: &crate::ocr::PageDates,
-    ) -> Result<AcceptedRows, AppError> {
+    ) -> &'static str {
         if page == 1 {
-            self.collection.clone_from(&dates.collection);
+            self.collection.clone_from(&output.report_date);
         }
-        accept_rows(output, page, count, evidence, dates)
+        let mut needs_review = evidence.error_code.is_some() || !output.warnings.is_empty();
+        let mut accepted = Vec::new();
+        for (index, mut row) in output.observations.drain(..).enumerate() {
+            if crate::laboratory::is_administrative_name(&row.raw_name) {
+                continue;
+            }
+            if row.sampled_at.is_none() {
+                row.sampled_at.clone_from(&output.page_date);
+            }
+            if let Err(error) = row.validate(page) {
+                output.diagnostics.push(serde_json::json!({
+                    "page": page, "item_index": index + 1, "reason": error.to_string()
+                }));
+                continue;
+            }
+            needs_review |= row
+                .ocr_mapping_note
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty());
+            accepted.push(row);
+        }
+        output.observations = accepted;
+        if needs_review || !output.diagnostics.is_empty() {
+            "needs_review"
+        } else {
+            "extracted"
+        }
     }
 }
 
@@ -544,79 +535,6 @@ pub(crate) async fn render_page(
     Ok(bytes)
 }
 
-pub(crate) struct AcceptedRows {
-    pub candidates: Vec<ImportedBloodTestItem>,
-    pub status: &'static str,
-    pub failed: bool,
-    pub diagnostics: Vec<serde_json::Value>,
-}
-
-fn accept_rows(
-    page_output: &mut ExtractionResponse,
-    page: i64,
-    pages: i64,
-    evidence: &PageEvidence,
-    dates: &crate::ocr::PageDates,
-) -> Result<AcceptedRows, AppError> {
-    let mut valid = Vec::new();
-    let mut diagnostics = crate::ocr::page_validation_issues(
-        Some(&page_output.prompt_version),
-        &page_output.content,
-        page,
-        evidence.report_collection_date.as_ref(),
-        evidence.text_layer.as_ref().map(|l| l.text.as_str()),
-    );
-    let incomplete = !diagnostics.is_empty();
-    let mut page_failed = evidence.error_code.is_some() || incomplete;
-    let mut failed = incomplete;
-    if page_output.observations.len() > 2000 {
-        return Err(AppError::TooLarge);
-    }
-    for (index, mut observation) in page_output.observations.drain(..).enumerate() {
-        if crate::laboratory::is_administrative_name(&observation.raw_name) {
-            continue;
-        }
-        observation.source.page = page;
-        page_failed |= observation
-            .ocr_mapping_note
-            .as_ref()
-            .is_some_and(|note| !note.trim().is_empty());
-        if observation
-            .sampled_at
-            .as_ref()
-            .is_none_or(|date| date.trim().is_empty())
-            && let Some(date) = &dates.page_date
-        {
-            observation.sampled_at = Some(date.clone());
-        }
-        // Model-supplied IDs are not trusted. The shared deterministic catalog
-        // derives resolved_metric_id while retaining the printed payload.
-        observation.metric_id = None;
-        if let Err(error) = observation.validate(pages) {
-            diagnostics.push(
-                serde_json::json!({"page":page,"item_index":index+1,"reason":error.to_string()}),
-            );
-            page_failed = true;
-            failed = true;
-            continue;
-        }
-        valid.push(observation);
-    }
-    if !page_output.warnings.is_empty() {
-        page_failed = true;
-    }
-    Ok(AcceptedRows {
-        candidates: valid,
-        diagnostics,
-        status: if page_failed {
-            "needs_review"
-        } else {
-            "extracted"
-        },
-        failed,
-    })
-}
-
 async fn extract_page(
     state: &AppState,
     job: &ClaimedJob,
@@ -625,7 +543,7 @@ async fn extract_page(
     bytes: Vec<u8>,
     evidence: &crate::documents::PageEvidence,
     database_metrics: std::sync::Arc<crate::ocr::MetricCatalog>,
-) -> Result<(ExtractionResponse, crate::ocr::PageDates), AppError> {
+) -> Result<(ExtractedPage, String, String), AppError> {
     let _permit = state
         .inference_slots
         .acquire()
@@ -638,53 +556,13 @@ async fn extract_page(
         bytes,
         evidence,
         database_metrics,
-        crate::ocr::PRODUCTION,
     )
     .await?;
-    let reply = decoded.reply;
-    let body = reply.response_body.clone();
-    let status_code = reply.status_code;
-    let (model, content, output) = state
+    let (body, decoded) = state
         .database
         .cpu
-        .run_background(move || {
-            let metadata = serde_json::from_str::<serde_json::Value>(&body).ok();
-            let model = metadata
-                .as_ref()
-                .and_then(|value| value["model"].as_str())
-                .unwrap_or("unknown")
-                .to_owned();
-            let content = metadata
-                .as_ref()
-                .and_then(|value| value["content"].as_str())
-                .map(str::to_owned);
-            let output = if !(200..300).contains(&status_code) {
-                Err(AppError::ProviderUnavailable)
-            } else {
-                metadata
-                    .ok_or(AppError::Invalid("OCR service returned invalid JSON"))
-                    .and_then(|value| {
-                        serde_json::from_value::<crate::ocr::ExtractionResponse>(value).map_err(
-                            |_| AppError::Invalid("OCR service returned invalid structured output"),
-                        )
-                    })
-            };
-            Ok((model, content, output))
-        })
+        .run_background(move || Ok((serde_json::to_string(&decoded)?, decoded)))
         .await?;
-    save_output(state, job, run_id, page, &model, content.as_deref(), &reply).await?;
-    Ok((output?, decoded.dates))
-}
-
-async fn save_output(
-    state: &AppState,
-    job: &ClaimedJob,
-    run_id: &str,
-    page: i64,
-    model: &str,
-    content: Option<&str>,
-    reply: &provider::Completion,
-) -> Result<(), AppError> {
     let mut transaction = state.database.pool.begin_with("BEGIN IMMEDIATE").await?;
     job.verify_lease(&mut transaction).await?;
     sqlx::query(queries::INSERT_EXTRACTION_OUTPUT)
@@ -693,17 +571,21 @@ async fn save_output(
         .bind(run_id)
         .bind(page)
         .bind("ocr")
-        .bind(&reply.response_body)
-        .bind(reply.status_code as i64)
-        .bind(content)
-        .bind(model)
+        .bind(body)
+        .bind(i64::from(decoded.status_code))
+        .bind(&decoded.content)
+        .bind(&decoded.model)
         .bind("strata")
         .bind(now()?)
         .execute(&mut *transaction)
         .await?;
     advance_revision_and_invalidate_exports(&mut transaction, &job.user_id).await?;
     transaction.commit().await?;
-    Ok(())
+    let (output, content) = decoded
+        .page
+        .zip(decoded.content)
+        .ok_or(AppError::ProviderUnavailable)?;
+    Ok((output, content, decoded.model))
 }
 
 async fn save_input(

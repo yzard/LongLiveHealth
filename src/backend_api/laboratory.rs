@@ -166,13 +166,14 @@ pub(crate) fn known_ocr_metric(id: &str, account_metrics: &[LlhBloodTestItem]) -
 
 pub(crate) fn subcount_warnings<'a>(
     rows: impl Iterator<Item = &'a ImportedBloodTestItem>,
+    page_date: Option<&str>,
 ) -> Vec<Option<String>> {
     use std::collections::BTreeMap;
 
     let counts: Vec<_> = rows
         .map(|row| {
             let id = infer_metric(&row.raw_name, row.raw_unit.as_deref())?;
-            let date = crate::reports::parse_time(row.sampled_at.as_deref()?).ok()?;
+            let date = crate::reports::parse_time(row.sampled_at.as_deref().or(page_date)?).ok()?;
             let quantity = interpret_metric(row, Some(id), None).result;
             let value = Decimal::from_str(quantity.value.as_deref()?).ok()?;
             let section = row

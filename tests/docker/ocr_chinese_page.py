@@ -96,8 +96,6 @@ def main() -> None:
                 args.data_dir.resolve() / 'config.toml',
                 '--input',
                 image,
-                '--prompt-version',
-                'v23',
                 '--pages',
                 '1',
                 '--output',

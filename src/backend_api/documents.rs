@@ -32,7 +32,7 @@ pub struct PageEvidence {
     pub report_collection_date: Option<ReportCollectionDate>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize)]
 pub struct ReportCollectionDate {
     pub date: String,
     pub source_page: i64,
@@ -269,101 +269,4 @@ pub async fn pdf_evidence(
             }
         }
     }
-}
-
-fn mdland_print_url(layer: &TextLayer, page: i64, total: i64) -> Option<&str> {
-    let page_label = format!("{page} of {total}");
-    let mut header = layer.text.lines().take(5);
-    if !header
-        .clone()
-        .any(|line| line.trim().eq_ignore_ascii_case(&page_label))
-    {
-        return None;
-    }
-    header.find(|line| {
-        reqwest::Url::parse(line.trim())
-            .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("pati.mdland.net"))
-    })
-}
-
-fn collection_label(line: &str) -> bool {
-    let label = line.split_once(':').map_or(line, |(label, _)| label).trim();
-    [
-        "Collected",
-        "Date Collected",
-        "Collection Date",
-        "Specimen Collection Date",
-    ]
-    .iter()
-    .any(|candidate| label.eq_ignore_ascii_case(candidate))
-}
-
-/// MDLand browser printouts have one specimen header and repeat the same report URL
-/// and explicit page numbering. Keep the heading as provenance for continuation rows.
-pub async fn pdf_collection_date(
-    cpu: &crate::execution::CpuExecutor,
-    path: &Path,
-    pages: i64,
-    first: &PageEvidence,
-) -> Result<Option<ReportCollectionDate>, AppError> {
-    let Some(layer) = first.text_layer.as_ref() else {
-        return Ok(None);
-    };
-    let Some(report_url) = mdland_print_url(layer, 1, pages) else {
-        return Ok(None);
-    };
-    let mut lines = layer.text.lines().peekable();
-    let mut specimen_count = 0;
-    let mut collected = None;
-    while let Some(line) = lines.next() {
-        let line = line.trim();
-        if line.eq_ignore_ascii_case("Specimen:") {
-            specimen_count += 1;
-        }
-        if collection_label(line) {
-            if collected.is_some() || specimen_count != 1 || line != "Collected" {
-                return Ok(None);
-            }
-            let Some(printed) = lines.peek().map(|line| line.trim()) else {
-                return Ok(None);
-            };
-            let mut parts = printed.split_whitespace();
-            let Some(date) = parts
-                .next()
-                .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%m/%d/%Y").ok())
-            else {
-                return Ok(None);
-            };
-            if parts
-                .next()
-                .is_some_and(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M:%S").is_err())
-                || parts.next().is_some()
-            {
-                return Ok(None);
-            }
-            collected = Some(ReportCollectionDate {
-                date: date.format("%Y-%m-%d").to_string(),
-                source_page: 1,
-                source_quote: format!("{line} {printed}"),
-            });
-        }
-    }
-    if specimen_count != 1 || collected.is_none() {
-        return Ok(None);
-    }
-    for page in 2..=pages {
-        let evidence = pdf_evidence(cpu, path, page).await?;
-        let Some(layer) = evidence.text_layer.as_ref() else {
-            return Ok(None);
-        };
-        if mdland_print_url(layer, page, pages) != Some(report_url)
-            || layer
-                .text
-                .lines()
-                .any(|line| collection_label(line) || line.trim().eq_ignore_ascii_case("Specimen:"))
-        {
-            return Ok(None);
-        }
-    }
-    Ok(collected)
 }

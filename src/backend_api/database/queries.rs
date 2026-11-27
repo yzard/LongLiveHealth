@@ -876,11 +876,12 @@ SELECT ?1, 'apple_health'
 "#;
 
 pub const EXTRACTION_VALIDATION_CONTENT: &str = r#"
-SELECT o.page_number, o.content,
-       CASE WHEN json_valid(o.response_body) THEN json_extract(o.response_body, '$.prompt_version') END AS prompt_version,
-       json_extract(i.input_json, '$.report_collection_date') AS collection_date,
-       CASE WHEN instr(o.content, 'laboratory-page-v23') > 0 THEN json_extract(i.input_json, '$.text_layer.text') END AS page_text
-  FROM extraction_outputs o
+SELECT o.page_number, o.content, o.prompt_version,
+       json_extract(i.input_json, '$.report_collection_date.date') AS collection_date,
+       CASE WHEN o.prompt_version = ?3 THEN json_extract(i.input_json, '$.text_layer.text') END AS page_text
+  FROM (SELECT user_id, report_id, run_id, page_number, content,
+               CASE WHEN json_valid(response_body) THEN json_extract(response_body, '$.prompt_version') END AS prompt_version
+          FROM extraction_outputs) o
   LEFT JOIN extraction_inputs i USING (user_id, report_id, run_id, page_number)
  WHERE o.user_id = ?1 AND o.report_id = ?2 AND o.run_id = (
        SELECT run_id FROM extraction_outputs WHERE user_id = ?1 AND report_id = ?2

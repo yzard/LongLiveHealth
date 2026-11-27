@@ -320,9 +320,9 @@ llh_rust_checks
 
 Accept when a lost lease cannot write, late completion cannot revive a deleted report, and the rescan transaction invalidates an intervening export. Force the file-relocation race with a synchronization barrier. Compare original downloads and verify that retries retain human-edited drafts and distinct printed occurrences. At the release gate, repeat the delayed-body test over the packaged proxy.
 
-### 5. OCR replacement (dropped)
+### 5. OCR replacement
 
-The offline evaluation is complete. Production uses the v22 prompt.
+The cutover branch uses `laboratory-page-v23` for the worker and the extraction CLI. Rust validates the compact response and applies the collection date to undated rows. The scorer can compare new runs with archived v22 results. Live evaluation and deployment are separate release steps. [OCR runbook](runbooks/ocr.md)
 
 ### 6. Make restore and startup preserve existing data
 

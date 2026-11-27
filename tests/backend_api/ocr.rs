@@ -1,102 +1,32 @@
 use longlivehealth::{ocr, provider::Completion};
 use serde_json::{Value, json};
 
-fn wrap_v22(
-    reply: Completion,
-    model: &str,
-    page: i64,
-    metrics: &[longlivehealth::laboratory::LlhBloodTestItem],
-) -> Result<Completion, longlivehealth::error::AppError> {
-    ocr::PromptVersion::V22
-        .decode(
-            reply,
-            model,
-            page,
-            &ocr::MetricCatalog {
-                metrics: metrics.to_vec(),
-                ..Default::default()
-            },
-            &longlivehealth::documents::PageEvidence::image(),
-        )
-        .map(|decoded| decoded.reply)
-}
-
 #[test]
-fn shared_inference_archives_original_and_rejects_truncation_or_untrusted_ids() {
-    let mut observation = crate::observation_payload();
-    observation.metric_id = None;
-    let page = json!({"report_title":"Blood test","source_name":"Synthetic Lab","observations":[observation],"warnings":[]});
-    let reply = |value: Value, finish: &str| {
-        json!({"choices":[{"message":{"content":value.to_string()},"finish_reason":finish}]})
-            .to_string()
-    };
-    let body = reply(page.clone(), "stop");
-    let result = wrap_v22(
-        Completion {
-            response_body: body.clone(),
-            status_code: 200,
-        },
-        "shared-model",
-        1,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(result.status_code, 200);
-    let envelope: Value = serde_json::from_str(&result.response_body).unwrap();
-    assert_eq!(envelope["raw_response_body"], body);
-    assert_eq!(envelope["engine"], "strata");
-    assert_eq!(envelope["source_name"], "Synthetic Lab");
-    for (mut value, finish) in [(page.clone(), "length"), (page.clone(), "stop")] {
-        if finish == "stop" {
-            value["observations"][0]["metric_id"] = json!("invented-analyte");
-        }
-        let raw = reply(value, finish);
-        let result = wrap_v22(
+fn shared_inference_archives_original_and_rejects_truncation_or_a_wrong_page() {
+    let mut page = v23_page(json!([v23_row()]));
+    page["source_name"] = json!("Synthetic Lab");
+    for (finish, requested, status) in [("stop", 1, 200), ("length", 1, 422), ("stop", 2, 422)] {
+        let mut raw = model_reply(&page);
+        raw["choices"][0]["finish_reason"] = json!(finish);
+        let reply = ocr::decode(
             Completion {
-                response_body: raw.clone(),
+                response_body: raw.to_string(),
                 status_code: 200,
             },
             "shared-model",
-            1,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(result.status_code, 422);
-        assert_eq!(
-            serde_json::from_str::<Value>(&result.response_body).unwrap()["raw_response_body"],
-            raw
+            requested,
+            &ocr::MetricCatalog::default(),
+            &longlivehealth::documents::PageEvidence::image(),
         );
+        assert_eq!(reply.status_code, status);
+        let envelope = json!(reply);
+        assert_eq!(envelope["raw_response_body"], raw.to_string());
+        assert_eq!(envelope["engine"], "strata");
+        assert_eq!(envelope["prompt_version"], "laboratory-page-v23");
+        if status == 200 {
+            assert_eq!(envelope["source_name"], "Synthetic Lab");
+        }
     }
-    let mut rows = page["observations"].clone();
-    let raw = reply(rows.clone(), "stop");
-    let array = wrap_v22(
-        Completion {
-            response_body: raw.clone(),
-            status_code: 200,
-        },
-        "shared-model",
-        1,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(array.status_code, 200);
-    let envelope: Value = serde_json::from_str(&array.response_body).unwrap();
-    rows[0]["ocr_metric_candidate"] = json!("ldl_cholesterol");
-    assert_eq!(envelope["observations"], rows);
-    assert_eq!(envelope["raw_response_body"], raw);
-    assert!(envelope["report_title"].is_null());
-    assert_eq!(envelope["warnings"].as_array().unwrap().len(), 1);
-    let wrong_page = wrap_v22(
-        Completion {
-            response_body: reply(page, "stop"),
-            status_code: 200,
-        },
-        "shared-model",
-        2,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(wrong_page.status_code, 422);
 }
 
 #[test]
@@ -134,24 +64,18 @@ fn page_preparation_is_bounded_inline_and_preserves_untrusted_text_evidence() {
         .into_iter()
         .collect(),
     };
-    let messages = ocr::PromptVersion::V22
-        .prepare_messages(
-            3,
-            &bytes,
-            &longlivehealth::documents::PageEvidence {
-                text_layer: Some(evidence),
-                ..longlivehealth::documents::PageEvidence::image()
-            },
-            65536,
-            40000000,
-            &input_catalog,
-        )
-        .unwrap();
-    let prompt = messages[0]["content"].as_str().unwrap();
-    assert!(prompt.contains("Keep printed fields unconverted"));
-    assert!(prompt.contains("ocr_normalization"));
-    assert!(prompt.contains("ocr_new_metric"));
-    assert!(prompt.contains("One catalog metric can have multiple linked LOINC codes"));
+    let messages = ocr::prepare_messages(
+        3,
+        &bytes,
+        &longlivehealth::documents::PageEvidence {
+            text_layer: Some(evidence),
+            ..longlivehealth::documents::PageEvidence::image()
+        },
+        65536,
+        40000000,
+        &input_catalog,
+    )
+    .unwrap();
     let data: Value =
         serde_json::from_str(messages[1]["content"][0]["text"].as_str().unwrap()).unwrap();
     let catalog = data["laboratory_metric_catalog"].as_array().unwrap();
@@ -201,7 +125,6 @@ fn page_preparation_is_bounded_inline_and_preserves_untrusted_text_evidence() {
         data["catalog_loinc_names"]["49054-0"],
         "25-hydroxyvitamin D2 [Mass/volume] in Serum or Plasma"
     );
-    assert!(prompt.contains("Search all names and aliases"));
     assert_eq!(data["page"], 3);
     assert_eq!(data["text_layer"]["status"], "available");
     assert_eq!(
@@ -231,96 +154,46 @@ fn page_preparation_is_bounded_inline_and_preserves_untrusted_text_evidence() {
     .unwrap();
     assert!(u64::from(image.width()) * u64::from(image.height()) <= 65536);
     assert!(
-        ocr::PromptVersion::V22
-            .prepare_messages(
-                1,
-                b"http://private.example/report.png",
-                &longlivehealth::documents::PageEvidence::image(),
-                65536,
-                40000000,
-                &ocr::MetricCatalog::default(),
-            )
-            .is_err()
+        ocr::prepare_messages(
+            1,
+            b"http://private.example/report.png",
+            &longlivehealth::documents::PageEvidence::image(),
+            65536,
+            40000000,
+            &ocr::MetricCatalog::default(),
+        )
+        .is_err()
     );
     assert!(
-        ocr::PromptVersion::V22
-            .prepare_messages(
-                1,
-                &bytes,
-                &longlivehealth::documents::PageEvidence::image(),
-                65536,
-                1,
-                &ocr::MetricCatalog::default()
-            )
-            .is_err()
+        ocr::prepare_messages(
+            1,
+            &bytes,
+            &longlivehealth::documents::PageEvidence::image(),
+            65536,
+            1,
+            &ocr::MetricCatalog::default()
+        )
+        .is_err()
     );
 }
 
 #[test]
-fn malformed_optional_model_hints_do_not_discard_the_reported_results() {
-    let mut row = serde_json::to_value(crate::observation_payload()).unwrap();
-    row["metric_id"] = Value::Null;
-    row["ocr_normalization"] = json!({"value": 4.8, "unit": "mg/dL"});
-    row["ocr_new_metric"] = json!({"name": "New measurement"});
-    let raw = json!({"choices":[{
-        "message":{"content":json!({"report_title":null,"source_name":null,"observations":[row],"warnings":[]}).to_string()},
-        "finish_reason":"stop",
-    }]}).to_string();
-    let result = wrap_v22(
-        Completion {
-            response_body: raw.clone(),
-            status_code: 200,
-        },
-        "fixture",
-        1,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(result.status_code, 200);
-    let response: Value = serde_json::from_str(&result.response_body).unwrap();
-    assert_eq!(response["raw_response_body"], raw);
-    for field in ["raw_name", "raw_result", "raw_unit", "sampled_at", "source"] {
-        assert_eq!(response["observations"][0][field], row[field]);
-    }
-    assert!(response["observations"][0]["ocr_new_metric"].is_null());
-    assert!(response["observations"][0]["ocr_normalization"].is_null());
-    assert_eq!(response["warnings"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn model_unit_proposals_are_checked_against_printed_quantities() {
-    for (proposed, valid) in [("4.610", true), ("4610000", false)] {
-        let mut observation = serde_json::to_value(crate::observation_payload()).unwrap();
-        observation["metric_id"] = Value::Null;
-        observation["raw_name"] = json!("RBC");
-        observation["raw_unit"] = json!("×10⁶/µL");
-        observation["raw_result"] = json!("4.61");
-        observation["ocr_normalization"] = json!({"result": proposed, "unit": "10^12/L"});
-        let original = json!({"choices":[{
-            "message":{"content": json!([observation]).to_string()}, "finish_reason":"stop"
-        }]})
-        .to_string();
-        let result = wrap_v22(
-            Completion {
-                response_body: original.clone(),
-                status_code: 200,
-            },
-            "model",
-            1,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(result.status_code, 200);
-        let envelope: Value = serde_json::from_str(&result.response_body).unwrap();
-        assert_eq!(envelope["raw_response_body"], original);
-        let row = &envelope["observations"][0];
-        assert_eq!(row["raw_result"], "4.61");
-        assert_eq!(row["raw_unit"], "×10⁶/µL");
-        assert_eq!(
-            row["ocr_normalization"]["result"].as_str(),
-            valid.then_some(proposed)
-        );
-    }
+fn printed_unit_scale_survives_ocr_and_normalizes_on_the_server() {
+    let mut row = v23_row();
+    row["raw_name"] = json!("RBC");
+    row["raw_unit"] = json!("×10⁶/µL");
+    row["raw_result"] = json!("4.61");
+    let (status, page) = decode_v23(&v23_page(json!([row])), &ocr::MetricCatalog::default());
+    assert_eq!(status, 200);
+    let item = &page["observations"][0];
+    assert_eq!(item["raw_result"], "4.61");
+    assert_eq!(item["raw_unit"], "×10⁶/µL");
+    assert!(item.get("ocr_normalization").is_none());
+    let imported = serde_json::from_value(item.clone()).unwrap();
+    assert_eq!(
+        longlivehealth::laboratory::normalized(&imported),
+        Some(("4.61".into(), "10^12/L".into()))
+    );
 }
 
 #[test]
@@ -330,61 +203,60 @@ fn model_candidates_cannot_override_a_conflicting_printed_measurement_scale() {
         name: "Sample presence".into(),
         standard_unit: "1".into(),
     };
-    let cases = [
-        ("Bacteria (25145-4)", "urine_bacteria", None, true),
+    let catalog = ocr::MetricCatalog {
+        metrics: vec![custom],
+        ..Default::default()
+    };
+    for (label, id, unit, value, compatible) in [
+        (
+            "Bacteria (25145-4)",
+            "urine_bacteria",
+            None,
+            "Negative",
+            false,
+        ),
+        ("Bacteria - urine", "urine_bacteria", None, "Negative", true),
         (
             "Hyaline casts (50231-0)",
             "urine_hyaline_casts",
             Some("/[LPF]"),
+            "3",
             false,
         ),
         (
             "Glucose, Urine (25428-4)",
             "urine_glucose",
             Some("mg/dL"),
+            "3",
             false,
         ),
-        ("Sample presence", "custom:sample", Some("U/mL"), false),
-        ("TSH", "tsh", Some("uIU/mL"), true),
-    ];
-    let rows: Vec<_> = cases
-        .iter()
-        .map(|(label, candidate, unit, _)| {
-            let mut payload = crate::observation_payload();
-            payload.raw_name = (*label).into();
-            payload.raw_unit = unit.map(str::to_owned);
-            payload.raw_result = "Negative".into();
-            payload.metric_id = None;
-            payload.ocr_metric_candidate = Some((*candidate).into());
-            payload
-        })
-        .collect();
-    let response = wrap_v22(
-        Completion {
-            response_body: json!({"choices":[{
-                "message":{"content":json!({"report_title":null,"source_name":null,"observations":rows,"warnings":[]}).to_string()},
-                "finish_reason":"stop",
-            }]}).to_string(),
-            status_code: 200,
-        },
-        "model",
-        1,
-        &[custom],
-    )
-    .unwrap();
-    assert_eq!(response.status_code, 200);
-    let data: Value = serde_json::from_str(&response.response_body).unwrap();
-    for (row, (label, candidate, unit, compatible)) in
-        data["observations"].as_array().unwrap().iter().zip(cases)
-    {
-        assert_eq!(row["raw_name"], label);
-        assert_eq!(row["raw_result"], "Negative");
-        assert_eq!(row["raw_unit"].as_str(), unit);
+        ("Sample presence", "custom:sample", Some("U/mL"), "3", false),
+        (
+            "Sample presence",
+            "custom:sample",
+            Some("U/mL"),
+            "Negative",
+            true,
+        ),
+        ("TSH", "tsh", Some("uIU/mL"), "3", true),
+    ] {
+        let mut row = v23_row();
+        row["raw_name"] = json!(label);
+        row["raw_result"] = json!(value);
+        row["raw_unit"] = json!(unit);
+        row["metric_id"] = json!(id);
+        let (status, data) = decode_v23(&v23_page(json!([row])), &catalog);
+        assert_eq!(status, 200);
+        let result = &data["observations"][0];
+        assert_eq!(result["raw_name"], label);
+        assert_eq!(result["raw_result"], value);
+        assert_eq!(result["raw_unit"].as_str(), unit);
         assert_eq!(
-            row["ocr_metric_candidate"].as_str(),
-            compatible.then_some(candidate)
+            result["ocr_metric_candidate"].as_str(),
+            compatible.then_some(id),
+            "{label}"
         );
-        assert_eq!(row["ocr_mapping_note"].is_null(), compatible);
+        assert_eq!(result["ocr_mapping_note"].is_null(), compatible);
     }
 }
 
@@ -451,18 +323,18 @@ fn subcounts_are_checked_against_their_own_sample_and_panel() {
         row
     })
     .collect();
-    let response = wrap_v22(
-        Completion {
-            response_body: json!({"choices":[{"message":{"content":json!(rows).to_string()},"finish_reason":"stop"}]}).to_string(),
-            status_code: 200,
-        },
-        "fixture",
-        1,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(response.status_code, 200);
-    let data: Value = serde_json::from_str(&response.response_body).unwrap();
+    let mut input = v23_page(json!(
+        rows.iter()
+            .map(|item| super::provider::model_row(&json!(item)))
+            .collect::<Vec<_>>()
+    ));
+    // WBC inherits the printed panel date. The subcount has its own row date.
+    input["observations"][0]["sampled_at"] = Value::Null;
+    input["observations"][0]["date_printed"] = Value::Null;
+    input["collection_dates"] =
+        json!([{"date":"2018-10-20","printed":"2018-10-20","quote":"Collected 2018-10-20"}]);
+    let (status, data) = decode_v23(&input, &ocr::MetricCatalog::default());
+    assert_eq!(status, 200);
     let actual = data["observations"].as_array().unwrap();
     for (index, (row, original)) in actual.iter().zip(rows).enumerate() {
         assert_eq!(row["raw_result"], original.raw_result);
@@ -520,26 +392,13 @@ fn coded_cbc_percentages_keep_the_printed_label_and_resolve_to_the_percentage() 
         assert_eq!(infer_metric(&count_name, Some("cells/uL")), Some(count_id));
         assert_eq!(infer_metric(&count_name, Some("%")), None);
 
-        let mut row = crate::observation_payload();
-        row.raw_name = name.clone();
-        row.raw_unit = Some("Percent".into());
-        row.metric_id = None;
-        row.ocr_metric_candidate = Some(percent_id.into());
-        let response = wrap_v22(
-            Completion {
-                response_body: json!({"choices":[{
-                    "message":{"content":json!([row]).to_string()},"finish_reason":"stop"
-                }]})
-                .to_string(),
-                status_code: 200,
-            },
-            "fixture",
-            1,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(response.status_code, 200);
-        let envelope: Value = serde_json::from_str(&response.response_body).unwrap();
+        let mut row = v23_row();
+        row["raw_name"] = json!(name);
+        row["raw_unit"] = json!("Percent");
+        row["metric_id"] = json!(percent_id);
+        let (status, envelope) =
+            decode_v23(&v23_page(json!([row])), &ocr::MetricCatalog::default());
+        assert_eq!(status, 200);
         let observation = &envelope["observations"][0];
         assert_eq!(observation["raw_name"], name);
         assert_eq!(observation["raw_unit"], "Percent");
@@ -557,45 +416,51 @@ fn ocr_mapping_hints_stay_separate_from_an_assigned_metric() {
         name: "Synthetic activity".into(),
         standard_unit: "U/L".into(),
     };
-    let mut row = serde_json::to_value(crate::observation_payload()).unwrap();
-    row["metric_id"] = Value::Null;
-    row["raw_name"] = json!("Synthetic activity");
-    row["raw_unit"] = json!("U/L");
-    row["ocr_new_metric"] = json!({"name":"Novel activity","standard_unit":"U/L"});
-    let wrap = |row: Value| {
-        let output = wrap_v22(Completion {
-            response_body: json!({"choices":[{"message":{"content":json!([row]).to_string()},"finish_reason":"stop"}]}).to_string(),
-            status_code: 200,
-        }, "fixture", 1, std::slice::from_ref(&owned)).unwrap();
-        assert_eq!(output.status_code, 200);
-        let response: Value = serde_json::from_str(&output.response_body).unwrap();
+    let catalog = ocr::MetricCatalog {
+        metrics: vec![owned],
+        ..Default::default()
+    };
+    let wrap = |row: &Value| {
+        let (status, response) = decode_v23(&v23_page(json!([row])), &catalog);
+        assert_eq!(status, 200);
         response["observations"][0].clone()
     };
-    row["ocr_metric_candidate"] = json!("custom:other");
-    let candidate = wrap(row.clone());
+    let mut row = v23_row();
+    row["raw_name"] = json!("Synthetic activity");
+    row["raw_unit"] = json!("U/L");
+    row["metric_id"] = json!("custom:other");
+    let candidate = wrap(&row);
     assert!(candidate["ocr_metric_candidate"].is_null());
-    assert_eq!(candidate["ocr_new_metric"]["standard_unit"], "U/L");
+    assert!(candidate["ocr_mapping_note"].is_string());
+    row["metric_id"] = Value::Null;
+    row["new_item"] = json!(["Novel activity", "U/L"]);
+    assert_eq!(wrap(&row)["ocr_new_metric"]["standard_unit"], "U/L");
 
-    row["ocr_metric_candidate"] = json!("custom:owned");
-    let candidate = wrap(row.clone());
+    row["new_item"] = Value::Null;
+    row["metric_id"] = json!("custom:owned");
+    let candidate = wrap(&row);
     assert_eq!(candidate["ocr_metric_candidate"], "custom:owned");
     assert!(candidate["ocr_new_metric"].is_null());
     assert!(candidate["metric_id"].is_null());
 
-    row["ocr_metric_candidate"] = Value::Null;
+    row["metric_id"] = Value::Null;
     row["raw_name"] = json!("LD (14804-9)");
-    row["raw_unit"] = json!("U/L");
-    let canonical = wrap(row.clone());
+    let canonical = wrap(&row);
     assert_eq!(canonical["ocr_metric_candidate"], "ldh");
     assert!(canonical["ocr_new_metric"].is_null());
     assert!(canonical["metric_id"].is_null());
     row["raw_name"] = json!("POLYS (31160-5)");
     row["raw_unit"] = json!("%");
-    row["ocr_metric_candidate"] = json!("neutrophil_percent");
-    let conflicting = wrap(row);
+    row["metric_id"] = json!("neutrophil_percent");
+    let conflicting = wrap(&row);
     assert!(conflicting["ocr_metric_candidate"].is_null());
     assert!(conflicting["ocr_new_metric"].is_null());
-    assert!(conflicting["ocr_mapping_note"].as_str().is_some());
+    assert!(
+        conflicting["ocr_mapping_note"]
+            .as_str()
+            .unwrap()
+            .contains("LOINC")
+    );
 
     let mut appearance = crate::observation_payload();
     appearance.metric_id = None;
@@ -643,23 +508,13 @@ fn ocr_mapping_hints_stay_separate_from_an_assigned_metric() {
 
 #[test]
 fn invalid_optional_issuer_keeps_valid_rows_and_original_provider_text() {
-    let page =
-        json!({"source_name":"Apple Health","report_title":"A\nB","observations":[],"warnings":[]});
+    let mut page = v23_page(json!([v23_row()]));
+    page["source_name"] = json!("Apple Health");
+    page["report_title"] = json!("A\nB");
     let content = page.to_string();
-    let response = wrap_v22(
-        Completion {
-            status_code: 200,
-            response_body:
-                json!({"choices":[{"finish_reason":"stop","message":{"content":content}}]})
-                    .to_string(),
-        },
-        "fixture",
-        1,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(response.status_code, 200);
-    let envelope: Value = serde_json::from_str(&response.response_body).unwrap();
+    let (status, envelope) = decode_v23(&page, &ocr::MetricCatalog::default());
+    assert_eq!(status, 200);
+    assert_eq!(envelope["observations"].as_array().unwrap().len(), 1);
     assert!(envelope["source_name"].is_null() && envelope["report_title"].is_null());
     assert_eq!(envelope["warnings"].as_array().unwrap().len(), 2);
     assert_eq!(envelope["content"], content);
@@ -686,20 +541,14 @@ fn decode_v23(page: &Value, catalog: &ocr::MetricCatalog) -> (u16, Value) {
         status_code: 200,
         response_body: model_reply(page).to_string(),
     };
-    let reply = ocr::PromptVersion::V23
-        .decode(
-            completion,
-            "fixture",
-            1,
-            catalog,
-            &longlivehealth::documents::PageEvidence::image(),
-        )
-        .unwrap()
-        .reply;
-    (
-        reply.status_code,
-        serde_json::from_str(&reply.response_body).unwrap(),
-    )
+    let reply = ocr::decode(
+        completion,
+        "fixture",
+        1,
+        catalog,
+        &longlivehealth::documents::PageEvidence::image(),
+    );
+    (reply.status_code, json!(reply))
 }
 
 #[test]
@@ -735,20 +584,9 @@ fn v23_isolates_rows_and_preserves_printed_payload_and_thresholds() {
         page["observations"][1]["notes"],
         "Assay note\nNegative: <=0.1 mg/dL"
     );
-    let v22 = wrap_v22(
-        Completion {
-            status_code: 200,
-            response_body: model_reply(&json!([first])).to_string(),
-        },
-        "fixture",
-        1,
-        &[],
-    )
-    .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&v22.response_body).unwrap()["observations"][0],
-        *first
-    );
+    let imported: longlivehealth::reports::ImportedBloodTestItem =
+        serde_json::from_value(first.clone()).unwrap();
+    assert_eq!(serde_json::to_value(imported).unwrap(), *first);
     assert!(first.get("ocr_normalization").is_none() && first["metric_id"].is_null());
 }
 
@@ -798,7 +636,7 @@ fn v23_requires_printed_date_and_positive_identity_and_unit_evidence() {
 fn v23_requires_every_schema_key_and_the_correct_envelope() {
     let catalog = ocr::MetricCatalog::default();
     let schema: Value = serde_json::from_str(include_str!(
-        "../../src/backend_api/prompts/laboratory-v23.schema.json"
+        "../../src/backend_api/prompts/laboratory.schema.json"
     ))
     .unwrap();
     let mut page = v23_page(json!([v23_row()]));

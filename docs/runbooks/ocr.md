@@ -12,11 +12,11 @@ Desk 实际模型配置为 `qwen3.8-flash-next-nvfp4`，API 为 `http://192.168.
 
 ## 调用与并发
 
-Rust OCR 模块复用 API 的 HTTP provider，发送 OpenAI 风格的文字与 image_url。提示词位于 `src/backend_api/prompts/laboratory.txt`，保留每个视觉行的采集日期、原始结果、原单位、参考区间和页码引文。原件和 PDF 文字层都属于不可信证据，不作为指令。
+后端使用 `laboratory-page-v23` 处理新导入和重新扫描的报告。系统消息包含提示词和 JSON Schema，用户消息包含页图像与文字证据。模型按原文抄录中英文结果、单位、参考区间和引文。Rust 校验页号、字段、日期证据和指标建议。模型服务是否强制执行 `response_format.json_schema` 仍待实测。[提示词](../../src/backend_api/prompts/laboratory.txt) · [JSON Schema](../../src/backend_api/prompts/laboratory.schema.json)
 
 OCR 与 Analytics 在 API 内共用一个推理槽位，避免同时向大模型发出多项生成。普通浏览、上传、审核和同步不占用这个槽位。OCR 请求中的 CPU 图片处理进入已有后台 CPU 执行器，任务继续使用租约续期和取消机制；不因手机锁屏而丢失服务器任务。
 
-模型的完整 raw_response_body、content、model、engine=strata 和 prompt_version 随 run/page 归档。截断回复、无效 JSON、错误页码、猜测 metric_id 均失败并保留原始证据。缺失名称、结果或采集日期沿用现有逐项诊断，不能静默进入 Browse。没有响应或超过响应限额时不伪造原始输出。
+每页归档保留完整的 `raw_response_body`、`content`、`model`、`engine` 和 `prompt_version`。截断回复、无效 JSON 或错误页号会导致该页提取失败。只有行对象的数组也可恢复，页面标为 `needs_review`。一行格式有误时保留可读取的其他行，并记录原始行号。无法核实的指标建议留待人工审核。缺少名称、结果或可用采集日期会产生逐项诊断。
 
 ## 构建与验证
 
@@ -24,19 +24,23 @@ OCR 与 Analytics 在 API 内共用一个推理槽位，避免同时向大模型
 
 Docker 构建执行 Rust fmt、Clippy、单元和集成测试。`probe-providers` 使用唯一的共享配置发送合成文字探针。`tests/docker/unified_inference.py` 只针对带 `.synthetic-check` 标记的隔离 API 数据根，验证合成图片上传、采集日期、pending/submitted、真实 Analytics 及完整模型归档，不触碰生产库。
 
-## 2026-10-30 Function Health 采集日期核查
+## 采集日期与复测
 
-历史 `laboratory-page-v3` 提取在第 3、4、6、9 页遗漏 47 个 sampled_at；原始 PDF 右侧有日期，部分旧 source.quote 也包含日期。用当前 v4 重跑这四页，47 项日期均恢复。v5 进一步要求按完整视觉行关联右侧日期，不依赖 PDF 文本层顺序；返回前复核空日期与引文，并明确警告真正没有日期的项目，禁止借用生日、报告生成日期或相邻项目日期。
+行或检验组印有采集日期时，后端核对日期原文。PDF 文字层非空时，页级采集日期的原文还须能在文字层中找到。页面只有一个通过校验的采集日期时，后端用它补全本页缺少日期的结果。首页所有已注明的行日期均与它一致时，它也成为整份报告的采集日期。后续页面没有独立日期时可以沿用它。有多个不同采集日期的页面保留空日期并提示复核。
 
-真实 11 页报告隔离复测共 126 项，全部日期匹配页面。原件和测试输出仅存于忽略的 build/ocr/function-date-audit/，不提交个人健康数据。测试不覆盖生产已确认结果；旧提取不会因为更新提示词而自动改写。
-
-可重复的共享模型日期回归检查（使用 API 配置目录，需安装 Pillow）：
+`ocr-extract` 使用与后台任务相同的 v23 提示、校验和日期补全逻辑。请用单独的数据目录和仓库外的输出目录运行。每页的评分输入和原始回复写入 `<输出目录>/v23/<文件名（不含扩展名）>/run-1/`。离线评分器也可读取已有的 v22 基线。
 
 ```bash
-python tests/docker/collection_dates.py --data-dir /path/to/api-data
+longlivehealth --data-dir /path/to/eval-data ocr-extract --input /path/to/report.pdf --output /path/to/private-results
 ```
 
-样本含两个不同采集日期、生日、报告生成日期及一个真正无日期的项目；必须正确区分前两项、保留第三项空日期并给出警告。服务凭据只从配置读取，不通过命令行传递。
+2026-10-30 的 Function Health 历史核查中，v3 在四页上遗漏 47 个采集日期，v4 在同四页恢复全部 47 个日期。另一轮 11 页隔离复测的 126 项日期均与报告相符。原件和当时的输出保存在忽略的 `build/ocr/function-date-audit/` 中。这些记录仅描述当时的版本。
+
+要用真实模型验证日期，请先构建 release 版后端并安装 Pillow，再运行下列合成检查。样本含两个行日期、生日、报告日期和一项缺少日期的结果。
+
+```bash
+python3 tests/docker/collection_dates.py --data-dir /path/to/api-data
+```
 
 ## Report rescan
 
@@ -48,7 +52,4 @@ Renaming a Browse metric preserves its ID. Previously reported metrics with a sa
 
 Rescan release verification (2026-10-30): API image `report-rescan-20261030` deployed on NAS; Android Build 15 installed and packaged at `/longlivehealth.apk`; iOS Build 69 signed and installed. Rust checks passed with 199 tests and 2 pre-existing ignored tests. Both dedicated mobile action-row/cancel checks passed; no real report was rescanned during acceptance. The longer iOS `testLargeReportCountAndSourceEditing` passed the new action-row checks, report editing/confirmation and long scrolling, but failed at its final marker-editor tap (Cancel was absent); that broader editor check is not counted as passed. APK SHA256: `be5a2e91052d4d90b41f0d8af2979446da5f42a85955daa9f78ed2f7d2480c64`.
 
-生产 worker 使用 `laboratory-page-v22`。运行实时合成检查 `unified_inference.py` 时，使用 `--expected-model` 指定该次测试的模型。
-
-The evaluation prompt for v23 includes its JSON schema. The decoder validates the response in Rust.
-Server enforcement of `response_format.json_schema` is unverified. The two-call page smoke test does not test grammar enforcement.
+运行 `tests/docker/unified_inference.py` 实时合成检查时，使用 `--expected-model` 指定本次测试的模型。

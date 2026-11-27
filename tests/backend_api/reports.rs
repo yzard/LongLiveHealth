@@ -1529,6 +1529,68 @@ async fn saving_mappings_keeps_ocr_evidence_and_rechecks_independent_report_issu
 }
 
 #[tokio::test]
+async fn report_diagnostics_use_the_archived_prompt_and_preserve_the_original_response() {
+    use longlivehealth::reports::ExtractionOutputRequest;
+    use serde_json::json;
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let (directory, state) = fixture().await;
+    let owner = add_user(&state, "alice").await.user_id;
+    let report = archive(&state, "alice").await;
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(directory.path().join("database.sqlite")),
+    )
+    .await
+    .unwrap();
+    let content =
+        json!({"observations":[{"raw_name":"Glucose","raw_result":"","sampled_at":null}]})
+            .to_string();
+    let archive = json!({"prompt_version":"laboratory-page-v22","content":content}).to_string();
+    sqlx::query("INSERT INTO extraction_inputs (user_id,report_id,run_id,page_number,input_json,created_at) VALUES (?,?,'archived',1,?,1)")
+        .bind(&owner).bind(&report).bind(json!({"report_collection_date":{"date":"2024-05-06"}}).to_string())
+        .execute(&mut db).await.unwrap();
+    sqlx::query("INSERT INTO extraction_outputs (user_id,report_id,run_id,page_number,stage,response_body,status_code,content,model,adapter,created_at) VALUES (?,?,'archived',1,'ocr',?,200,?,'fixture','strata',1)")
+        .bind(&owner).bind(&report).bind(&archive).bind(&content).execute(&mut db).await.unwrap();
+    let document = state.database.report(&owner, &report).await.unwrap();
+    assert_eq!(
+        document["validation_issues"],
+        json!([{"page":1,"item_index":1,"item_name":"Glucose","field":"value","reason":"missing"}])
+    );
+    let stored = state
+        .database
+        .extraction_output(
+            &owner,
+            ExtractionOutputRequest {
+                report_id: report.clone(),
+                run_id: "archived".into(),
+                page: 1,
+                stage: "ocr".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored["response_body"], archive);
+    assert_eq!(stored["content"], content);
+
+    // The same report now has a v23 run. The printed date is absent from the PDF text.
+    let mut page = super::ocr::v23_page(json!([super::ocr::v23_row()]));
+    page["collection_dates"] =
+        json!([{"date":"2024-05-06","printed":"May 6, 2024","quote":"Collected May 6, 2024"}]);
+    let content = page.to_string().replace("v23", r"v\u0032\u0033");
+    sqlx::query("INSERT INTO extraction_inputs (user_id,report_id,run_id,page_number,input_json,created_at) VALUES (?,?,'latest',1,?,2)")
+        .bind(&owner).bind(&report).bind(json!({"text_layer":{"text":"Other text"}}).to_string())
+        .execute(&mut db).await.unwrap();
+    sqlx::query("INSERT INTO extraction_outputs (user_id,report_id,run_id,page_number,stage,response_body,status_code,content,model,adapter,created_at) VALUES (?,?,'latest',1,'ocr',?,200,?,'fixture','strata',2)")
+        .bind(&owner).bind(&report).bind(json!({"prompt_version":longlivehealth::ocr::PROMPT_VERSION,"content":content}).to_string())
+        .bind(&content).execute(&mut db).await.unwrap();
+    let document = state.database.report(&owner, &report).await.unwrap();
+    assert_eq!(
+        document["validation_issues"],
+        json!([{"page":1,"item_index":1,"item_name":"Synthetic analyte","field":"collection_date","reason":"missing"}])
+    );
+}
+
+#[tokio::test]
 async fn report_summaries_use_collection_evidence_for_the_date_column() {
     let (_directory, state) = fixture().await;
     let alice = add_user(&state, "alice").await;

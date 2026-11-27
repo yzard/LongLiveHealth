@@ -72,7 +72,7 @@ Android 安装包通过公开的 `GET /longlivehealth.apk` 下载（旧路径 `/
 
 新项 ID/修订为空；修改项必须带 observation_id 和 expected_revision。状态为 pending 或 submitted。context=null 表示不改背景；对象中的空值可以清除背景。一个请求事务执行，可只提交部分行；报告或行版本过期返回 409。bounding_box 是归一化 left/top/right/bottom；无法定位时为空，不伪造位置。
 
-OCR 候选始终 pending、metric_id=null，不会自动提交。有效结构携带 warnings 时，任务成功且相关页为 needs_review；完整提醒随回复保留。网络、结构或字段校验失败仍是任务失败；成功完成提取不代表已经人工审核。原单位和文本结果都保留；仅已提交、已映射、可比较且有采样日期的结果进入数值趋势。当前字典 17 项见 metrics/list（含 accepted_units、conversion_version）。API 使用 lab-units-v3 的指标专属注册表，支持常见质量浓度、血脂/血糖/肌酐摩尔浓度及 HbA1c IFCC→NGSP 的明确规则；不会让 OCR 换算。受控空格/大小写/微符号别名不改变原单位，未知单位不做模糊纠正。
+OCR 候选始终 pending、metric_id=null，不会自动提交。只有警告且所需字段齐全时，任务成功，相关页为 needs_review。无法解析的行会留下警告，其他有效行继续处理。缺少名称、结果或可用采集日期时，任务失败。完整提醒随回复保留。原单位和文本结果都保留；仅已提交、已映射、可比较且有采样日期的结果进入数值趋势。当前字典 17 项见 metrics/list（含 accepted_units、conversion_version）。API 使用 lab-units-v3 的指标专属注册表，支持常见质量浓度、血脂/血糖/肌酐摩尔浓度及 HbA1c IFCC→NGSP 的明确规则；不会让 OCR 换算。受控空格/大小写/微符号别名不改变原单位，未知单位不做模糊纠正。
 
 reports/get 的 observations 含 interpretation（result/reference/version）：状态、明确原因、原单位及单位来源、标准单位、value 或上下界/包含性、显示文本和规则/来源。简单比较符/范围可换算边界但不会成为精确趋势点。参考范围显式单位优先，否则使用报告结果列单位并标记 unit_origin=observation；条件化/复杂范围保留原文，不生成假阈值。
 
@@ -135,9 +135,9 @@ extraction_outputs 保存每个阶段最终接收的 UTF-8 HTTP 回复（上限 
 
 领域错误 `error.code/message`：400、401、404、409、413、429、503；内部细节隐藏。框架 JSON/方法拒绝可能返回框架正文，客户端以状态码兜底。模型、文件路径、凭据不允许出现在错误或访问日志中。
 
-## 独立 OCR 内部接口
+## 后端 OCR
 
-手机仅调用本文件中的 backend_api 接口。backend_api 使用独立服务密钥调用 backend_ocr 的 POST /api/v1/documents/extract；该接口不开放给手机用户会话。请求、完整原生回复、错误码和推理限额见 [OCR 运维](runbooks/ocr.md)。
+手机通过报告接口上传原件、读取提取证据并提交审核结果。后台任务调用共享推理服务。模型回复中的 `metric_id` 是建议；后端核实后将它写入待审核行的 `ocr_metric_candidate`。行的 `payload.metric_id` 在用户关联项目之前为空。[OCR 运维](runbooks/ocr.md)
 
 ## Wellness and open file import
 
@@ -404,7 +404,7 @@ records remain in historical rows and do not become sleep duration.
 
 ### OCR report identity
 
-Imports no longer require a source name. The Qwen3.8 OCR response (`laboratory-page-v4`) includes nullable `report_title` and `source_name`, identified from visible headings and organization branding. Missing or uncertain identity stays null. The source is the issuing organization, not the patient, metric, or generic report title. Each successful page fills only absent report context fields, using revision-checked review and existing original-file relocation. Retries do not overwrite populated fields. Titles allow 1–256 UTF-8 bytes; sources retain the 1–160-byte validation and reserved-name checks. Both fields remain editable. Report listings now include context for display.
+Imports no longer require a source name. The `laboratory-page-v23` OCR response includes nullable `report_title` and `source_name`, identified from visible headings and organization branding. Missing or uncertain identity stays null. The source is the issuing organization, not the patient, metric, or generic report title. Each successful page fills only absent report context fields, using revision-checked review and existing original-file relocation. Retries do not overwrite populated fields. Titles allow 1–256 UTF-8 bytes; sources retain the 1–160-byte validation and reserved-name checks. Both fields remain editable. Report listings now include context for display.
 
 
 ### Report marker identity and review summary
@@ -465,7 +465,7 @@ uses the positive IEEE-754 bit pattern as an internal sortable SQLite version ke
 This keeps fractional and integral dose revisions in one ordered domain without
 truncating fractions. Other types retain their existing integer version contract.
 
-Laboratory history returns all submitted report results in `records`, including results without a collection date or a plottable numeric value. `points` remains the chart-only projection. Each historical record retains its original payload, report link and source identity. Missing dates and values display as an em dash. OCR prompt v4 explicitly extracts per-result dates, including Function Health dates printed at the right edge of each result row.
+Laboratory history returns all submitted report results in `records`, including results without a collection date or a plottable numeric value. `points` remains the chart-only projection. Each historical record retains its original payload, report link and source identity. Missing dates and values display as an em dash. OCR preserves each supported row date. A single validated page date fills undated rows. A page without a collection date can inherit the validated report date.
 
 OCR completion requires a nonempty printed name, a valid collection date and a nonempty result for every nonadministrative result row. Text results such as Negative and Positive are valid. Missing or invalid required fields fail the extraction job; valid draft candidates and the complete provider output remain available for review. `reports/get.validation_issues` lists `page`, one-based `item_index`, `item_name`, `field` and `reason` for the latest OCR run. The iOS report shows these issues directly. This extraction check does not remove previously submitted incomplete records from historical values.
 

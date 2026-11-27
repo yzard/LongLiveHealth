@@ -1,27 +1,27 @@
 use super::*;
-use crate::ocr::{MetricCatalog, PromptVersion};
+use crate::ocr::{self, MetricCatalog};
 use serde_json::json;
 
 #[tokio::test]
 async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report() {
     let cpu = crate::execution::CpuExecutor::new(2).unwrap();
-    let version = PromptVersion::V23;
     let source = Path::new("synthetic.png");
     for scenario in [
         "continuation",
         "page override",
         "ambiguous",
+        "ambiguous header",
         "missing evidence",
         "wrong year",
         "row conflict",
     ] {
-        let mut pages = ReportPages::open(&cpu, source, false, 4, version)
-            .await
-            .unwrap();
+        let mut pages = ReportPages::new(false);
         for page in 1..=4 {
             let mut evidence = pages.evidence(&cpu, source, page).await.unwrap();
-            let report_date =
-                !matches!(scenario, "missing evidence" | "wrong year" | "row conflict");
+            let report_date = !matches!(
+                scenario,
+                "missing evidence" | "wrong year" | "row conflict" | "ambiguous header"
+            );
             assert_eq!(
                 evidence.report_collection_date.is_some(),
                 page > 1 && report_date
@@ -41,6 +41,7 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
             let first = json!({"date":if scenario == "wrong year" { "2023-11-27" } else { "2024-11-27" }, "printed":printed, "quote":quote});
             let second = json!({"date":"2024-11-28", "printed":"11/28/2024", "quote":"Collected 11/28/2024"});
             let dates = match (page, scenario) {
+                (1, "ambiguous header") => json!([first, second]),
                 (1, _) => json!([first, first]),
                 (3, "page override") => json!([second]),
                 (3, "ambiguous") => json!([first, second]),
@@ -57,36 +58,33 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                 }
                 rows.push(dated);
             }
-            let content=json!({"schema_version":version.id(),"page":page,"report_title":null,"source_name":null,"observations":rows,"warnings":[],"collection_dates":dates,"negative_thresholds":[]}).to_string();
-            let reply = provider::Completion {
+            let content=json!({"schema_version":ocr::PROMPT_VERSION,"page":page,"report_title":null,"source_name":null,"observations":rows,"warnings":[],"collection_dates":dates,"negative_thresholds":[]}).to_string();
+            let reply = crate::provider::Completion {
                 status_code: 200,
                 response_body:
                     json!({"choices":[{"message":{"content":content},"finish_reason":"stop"}]})
                         .to_string(),
             };
-            let decoded = version
-                .decode(reply, "fixture", page, &MetricCatalog::default(), &evidence)
-                .unwrap();
-            let mut output: ExtractionResponse =
-                serde_json::from_str(&decoded.reply.response_body).unwrap();
-            let accepted = pages
-                .accept(&mut output, page, 4, &evidence, &decoded.dates)
-                .unwrap();
+            let decoded = ocr::decode(reply, "fixture", page, &MetricCatalog::default(), &evidence);
+            let mut output = decoded.page.unwrap();
+            let status = pages.accept(&mut output, page, &evidence);
             let expected = match (page, scenario) {
                 (3, "page override") => Some("2024-11-28"),
-                (3, "ambiguous") | (_, "missing evidence" | "wrong year") => None,
+                (3, "ambiguous") | (_, "missing evidence" | "wrong year" | "ambiguous header") => {
+                    None
+                }
                 (2..=4, "row conflict") => None,
                 _ => Some("2024-11-27"),
             };
-            assert_eq!(accepted.candidates[0].sampled_at.as_deref(), expected);
-            assert_eq!(accepted.diagnostics.is_empty(), expected.is_some());
+            assert_eq!(output.observations[0].sampled_at.as_deref(), expected);
+            assert_eq!(output.diagnostics.is_empty(), expected.is_some());
             if page == 1 {
-                let second_date = if scenario == "row conflict" {
+                let second_date = if matches!(scenario, "row conflict" | "ambiguous header") {
                     Some("2024-11-28")
                 } else {
                     expected
                 };
-                assert_eq!(accepted.candidates[1].sampled_at.as_deref(), second_date);
+                assert_eq!(output.observations[1].sampled_at.as_deref(), second_date);
                 if report_date {
                     assert_eq!(pages.collection.as_ref().unwrap().source_quote, quote);
                 }
@@ -99,8 +97,10 @@ async fn validated_dates_fill_their_page_and_only_page_one_can_date_the_report()
                     );
                 }
             }
-            if page == 3 && scenario == "ambiguous" {
-                assert_eq!(accepted.status, "needs_review");
+            if (page == 3 && scenario == "ambiguous")
+                || (page == 1 && scenario == "ambiguous header")
+            {
+                assert_eq!(status, "needs_review");
                 assert!(
                     output
                         .warnings

@@ -1041,6 +1041,7 @@ impl Database {
         let evidence = sqlx::query_as(queries::EXTRACTION_VALIDATION_CONTENT)
             .bind(user_id)
             .bind(report_id)
+            .bind(crate::ocr::PROMPT_VERSION)
             .fetch_all(&mut *connection)
             .await?;
         Ok(ReportSnapshot {
@@ -1080,16 +1081,11 @@ impl Database {
             .run(move || {
                 let mut issues = Vec::new();
                 for evidence in evidence {
-                    let previous = evidence
-                        .collection_date
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()?;
                     issues.extend(crate::ocr::page_validation_issues(
                         evidence.prompt_version.as_deref(),
                         evidence.content.as_deref().unwrap_or(""),
                         evidence.page_number,
-                        previous.as_ref(),
+                        evidence.collection_date.as_deref(),
                         evidence.page_text.as_deref(),
                     ));
                 }
@@ -1364,8 +1360,10 @@ impl Database {
                     ))
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
-            let warnings =
-                crate::laboratory::subcount_warnings(active.iter().map(|(_, payload)| payload));
+            let warnings = crate::laboratory::subcount_warnings(
+                active.iter().map(|(_, payload)| payload),
+                None,
+            );
             active
                 .into_iter()
                 .zip(warnings)
@@ -2011,6 +2009,7 @@ impl Database {
                 if include_suggestions {
                     let warnings = crate::laboratory::subcount_warnings(
                         observations.iter().map(|row| &row.payload),
+                        None,
                     );
                     for (row, warning) in observations.iter_mut().zip(warnings) {
                         if let Some(message) = warning {

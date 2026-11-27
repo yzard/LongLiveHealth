@@ -191,61 +191,6 @@ async fn evidence_is_archived_exported_owner_scoped_and_deleted_with_report() {
     server.abort();
 }
 
-#[tokio::test]
-async fn mdland_date_requires_one_specimen_and_matching_continuation_pages() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("mdland.pdf");
-    let cpu = longlivehealth::execution::CpuExecutor::new(2).unwrap();
-    let first = [
-        "Lab Results",
-        "1 of 2",
-        "https://pati.mdland.net/report",
-        "Specimen:",
-        "Collected",
-        "10/20/2026 08:15:00",
-        "Received",
-        "10/21/2026",
-    ];
-    let continuation = [
-        "Lab Results",
-        "2 of 2",
-        "https://pati.mdland.net/report",
-        "LDL 100 mg/dL",
-    ];
-    let conflicting = [
-        "Lab Results",
-        "2 of 2",
-        "https://pati.mdland.net/report",
-        "Collected:",
-        "10/21/2026",
-    ];
-    let unrelated = [
-        "Lab Results",
-        "2 of 2",
-        "https://pati.mdland.net/other",
-        "LDL 100 mg/dL",
-    ];
-    for (second, valid) in [
-        (&continuation[..], true),
-        (&conflicting[..], false),
-        (&unrelated[..], false),
-    ] {
-        std::fs::write(&path, text_pdf(&[&first, second])).unwrap();
-        let evidence = pdf_evidence(&cpu, &path, 1).await.unwrap();
-        let date = longlivehealth::documents::pdf_collection_date(&cpu, &path, 2, &evidence)
-            .await
-            .unwrap();
-        if valid {
-            let date = date.unwrap();
-            assert_eq!(date.date, "2026-10-20");
-            assert_eq!(date.source_page, 1);
-            assert_eq!(date.source_quote, "Collected 10/20/2026 08:15:00");
-        } else {
-            assert!(date.is_none());
-        }
-    }
-}
-
 #[test]
 fn tiny_poppler_edge_overhang_keeps_the_text_and_normalizes_bounds() {
     let evidence = parse_pdf_layer(

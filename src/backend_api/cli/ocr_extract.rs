@@ -3,7 +3,7 @@ use crate::{
     config::Config,
     database::Database,
     error::AppError,
-    ocr::{self, MetricCatalog, PromptVersion},
+    ocr::{self, MetricCatalog},
     worker::{self, ReportPages},
 };
 use clap::Args;
@@ -20,8 +20,6 @@ use std::{
 pub struct Arguments {
     #[arg(long)]
     input: PathBuf,
-    #[arg(long, value_enum)]
-    prompt_version: PromptVersion,
     #[arg(long)]
     output: PathBuf,
     #[arg(long)]
@@ -123,11 +121,7 @@ pub(super) async fn run(data_dir: &Path, args: Arguments) -> Result<(), AppError
         .input
         .file_stem()
         .ok_or(AppError::Invalid("Input needs a file name"))?;
-    let version_dir = match args.prompt_version {
-        PromptVersion::V22 => "v22",
-        PromptVersion::V23 => "v23",
-    };
-    let output = outside_repo(&args.output.join(version_dir).join(stem))?;
+    let output = outside_repo(&args.output.join("v23").join(stem))?;
     let config = match &args.config {
         Some(path) => Config::load_path(data_dir, path)?,
         None => Config::load(data_dir)?,
@@ -160,7 +154,6 @@ pub(super) async fn run(data_dir: &Path, args: Arguments) -> Result<(), AppError
         config: &config,
         database: &database,
         catalog,
-        version: args.prompt_version,
         pdf: mime == "application/pdf",
         count,
     };
@@ -178,7 +171,6 @@ struct Evaluation<'a> {
     config: &'a Config,
     database: &'a Database,
     catalog: Arc<MetricCatalog>,
-    version: PromptVersion,
     pdf: bool,
     count: i64,
 }
@@ -196,21 +188,14 @@ impl Evaluation<'_> {
                 .join(uuid::Uuid::new_v4().to_string()),
         )?;
         private_dir(scratch.path(), false)?;
-        let mut pages = ReportPages::open(
-            &self.database.cpu,
-            self.input,
-            self.pdf,
-            self.count,
-            self.version,
-        )
-        .await?;
+        let mut pages = ReportPages::new(self.pdf);
         let mut source_name = None;
         for page in 1..=self.count {
             if selection.is_some_and(|s| !s.0.iter().any(|r| r.contains(&page))) {
                 continue;
             }
             let start = Instant::now();
-            let mut record = json!({"prompt_version":self.version.id(),"model":self.config.llm.model,"page":page,"status":"failed","status_code":null,"finish_reason":null,"usage":null,"content":null,"candidates":[],"warnings":[],"diagnostics":[],"report_collection_date":null});
+            let mut record = json!({"prompt_version":ocr::PROMPT_VERSION,"model":self.config.llm.model,"page":page,"status":"failed","status_code":null,"finish_reason":null,"usage":null,"content":null,"candidates":[],"warnings":[],"diagnostics":[],"report_collection_date":null});
             match self
                 .extract_page(
                     page,
@@ -234,7 +219,7 @@ impl Evaluation<'_> {
             )?;
             println!(
                 "{} page {page} {} {} ms, completion_tokens={}",
-                self.version.id(),
+                ocr::PROMPT_VERSION,
                 record["status"].as_str().unwrap_or("failed"),
                 record["elapsed_ms"],
                 record["usage"]["completion_tokens"]
@@ -262,34 +247,26 @@ impl Evaluation<'_> {
             image,
             &evidence,
             self.catalog.clone(),
-            self.version,
         )
         .await?;
-        let status = decoded.reply.status_code;
-        let mut envelope: Value = serde_json::from_str(&decoded.reply.response_body)?;
-        let raw = envelope["raw_response_body"].take();
-        let raw = raw.as_str().ok_or(AppError::Internal)?;
-        if let Ok(body) = serde_json::from_str::<Value>(raw) {
+        if let Ok(body) = serde_json::from_str::<Value>(&decoded.raw_response_body) {
             record["usage"] = body["usage"].clone();
             record["finish_reason"] = body["choices"][0]["finish_reason"].clone();
             if body["model"].is_string() {
                 record["model"] = body["model"].clone();
             }
         }
-        record["status_code"] = json!(status);
-        record["content"] = envelope["content"].clone();
-        if !(200..300).contains(&status) {
-            record["error"] = envelope["error"]["code"].clone();
-        } else {
-            envelope["raw_response_body"] = json!(raw);
-            let mut output: ocr::ExtractionResponse = serde_json::from_value(envelope)?;
-            let accepted =
-                pages.accept(&mut output, page, self.count, &evidence, &decoded.dates)?;
+        record["status_code"] = json!(decoded.status_code);
+        record["content"] = json!(decoded.content);
+        if let Some(error) = &decoded.error {
+            record["error"] = error["code"].clone();
+        } else if let Some(mut output) = decoded.page {
+            let status = pages.accept(&mut output, page, &evidence);
             if source_name.is_none() {
                 source_name.clone_from(&output.source_name);
             }
             let mut candidates = Vec::new();
-            for item in accepted.candidates {
+            for item in output.observations {
                 let mut candidate = serde_json::to_value(&item)?;
                 candidate["resolved_metric_id"] = json!(crate::laboratory::resolved_report_metric(
                     &item,
@@ -298,11 +275,11 @@ impl Evaluation<'_> {
                 candidates.push(candidate);
             }
             record["candidates"] = json!(candidates);
-            record["status"] = json!(accepted.status);
+            record["status"] = json!(status);
             record["warnings"] = json!(output.warnings);
-            record["diagnostics"] = json!(accepted.diagnostics);
-            record["report_collection_date"] = json!(decoded.dates.collection);
+            record["diagnostics"] = json!(output.diagnostics);
+            record["report_collection_date"] = json!(output.report_date);
         }
-        Ok(raw.to_owned())
+        Ok(decoded.raw_response_body)
     }
 }

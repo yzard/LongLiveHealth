@@ -1,6 +1,6 @@
 # OCR v23 plan: move OCR reasoning into the prompt and schema
 
-Status: plan only. Production stays on `laboratory-page-v22` until the cutover rule in §4 is met. Line numbers refer to HEAD `ee7984a`.
+The cutover branch implements §2.6, §5.3 and Iteration 1 with v23 as its only prompt. Section 4 defines the live release criteria. The version flag in the evaluation examples applies to the earlier evaluation branch. Original line numbers refer to `ee7984a`.
 
 Inputs read: AGENTS.md, docs/blood-test-items.md, docs/runbooks/ocr.md, docs/refactor_review_claude.md, `src/backend_api/{ocr,worker,laboratory,laboratory_names,documents,reports}.rs`, `prompts/laboratory.txt` (v22), and the deleted offline v23 in `168943c^` (`ocr/candidate.rs`, `prompts/laboratory-v23.{txt,schema.json}`, `tests/docker/ocr_eval.py`).
 

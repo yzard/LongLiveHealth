@@ -8,12 +8,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-pub(super) const SCHEMA: &str = include_str!("../prompts/laboratory-v23.schema.json");
+pub(super) const SCHEMA: &str = include_str!("../prompts/laboratory.schema.json");
 pub(super) static SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| {
     let schema: Value = serde_json::from_str(SCHEMA).expect("valid v23 schema");
     format!(
         "{}\nSchema:\n{schema}",
-        include_str!("../prompts/laboratory-v23.txt")
+        include_str!("../prompts/laboratory.txt")
     )
 });
 
@@ -323,7 +323,7 @@ impl Page {
         let value = crate::provider::parse_json(content).ok()?;
         let page: Self = match value {
             Value::Array(rows) if rows.iter().all(Value::is_object) => Self {
-                schema_version: super::PromptVersion::V23.id().into(),
+                schema_version: super::PROMPT_VERSION.into(),
                 page: requested,
                 report_title: None,
                 source_name: None,
@@ -336,7 +336,7 @@ impl Page {
         };
         (requested >= 1
             && page.page == requested
-            && page.schema_version == super::PromptVersion::V23.id()
+            && page.schema_version == super::PROMPT_VERSION
             && page.observations.len() <= 2000
             && page.collection_dates.len() <= 8
             && page.warnings.len() <= 64
@@ -359,15 +359,25 @@ impl Page {
             })
             .collect()
     }
+    fn diagnostics(&self, dates: &[CollectionDate], can_fill: bool) -> Vec<Value> {
+        super::observation_issues(&self.observations, self.page, can_fill, |row| {
+            date_supported(
+                row["sampled_at"].as_str(),
+                row["date_printed"].as_str(),
+                row["quote"].as_str().unwrap_or(""),
+                dates,
+            )
+        })
+    }
 }
 
 fn page_date<'a>(
     dates: &'a [CollectionDate],
-    previous: Option<&'a ReportCollectionDate>,
+    previous: Option<&'a str>,
     warnings: &mut Vec<String>,
 ) -> Option<&'a str> {
     let Some(first) = dates.first() else {
-        return previous.map(|d| d.date.as_str());
+        return previous;
     };
     if dates.iter().all(|d| d.date == first.date) {
         return Some(&first.date);
@@ -384,16 +394,19 @@ pub(super) fn decode(
     page: i64,
     catalog: &MetricCatalog,
     evidence: &PageEvidence,
-    dates: &mut super::PageDates,
 ) -> Option<ExtractedPage> {
     let mut data = Page::parse(content, page)?;
     let collections = data.accepted_dates(evidence.text_layer.as_ref().map(|l| l.text.as_str()));
-    dates.page_date = page_date(
+    let page_date = page_date(
         &collections,
-        evidence.report_collection_date.as_ref(),
+        evidence
+            .report_collection_date
+            .as_ref()
+            .map(|d| d.date.as_str()),
         &mut data.warnings,
     )
     .map(str::to_owned);
+    let diagnostics = data.diagnostics(&collections, page_date.is_some());
     let mut rows = Vec::with_capacity(data.observations.len());
     for (index, value) in data.observations.into_iter().enumerate() {
         let row = serde_json::from_value::<Row>(value)
@@ -424,52 +437,41 @@ pub(super) fn decode(
         }
     }
     let observations: Vec<_> = rows.into_iter().flatten().collect();
-    if page == 1
+    let report_date = if page == 1
         && let Some(first) = collections.first()
-        && dates.page_date.is_some()
+        && page_date.is_some()
         && observations
             .iter()
             .filter_map(|row| row.sampled_at.as_ref())
             .all(|date| *date == first.date)
     {
-        dates.collection = Some(ReportCollectionDate {
+        Some(ReportCollectionDate {
             date: first.date.clone(),
             source_page: page,
             source_quote: first.quote.clone(),
-        });
-    }
+        })
+    } else {
+        evidence.report_collection_date.clone()
+    };
     Some(ExtractedPage {
         report_title: data.report_title,
         source_name: data.source_name,
         observations,
         warnings: data.warnings,
+        diagnostics,
+        page_date,
+        report_date,
     })
 }
 
 pub(super) fn validation_issues(
     content: &str,
     page: i64,
-    previous: Option<&ReportCollectionDate>,
+    previous: Option<&str>,
     layer: Option<&str>,
 ) -> Option<Vec<Value>> {
     let mut data = Page::parse(content, page)?;
     let dates = data.accepted_dates(layer);
     let can_fill = page_date(&dates, previous, &mut data.warnings).is_some();
-    for row in &mut data.observations {
-        if row.is_object()
-            && !date_supported(
-                row["sampled_at"].as_str(),
-                row["date_printed"].as_str(),
-                row["quote"].as_str().unwrap_or(""),
-                &dates,
-            )
-        {
-            row["sampled_at"] = Value::Null;
-        }
-    }
-    Some(super::observation_issues(
-        &data.observations,
-        page,
-        can_fill,
-    ))
+    Some(data.diagnostics(&dates, can_fill))
 }
