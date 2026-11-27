@@ -1,3 +1,4 @@
+mod v23;
 use crate::{
     error::AppError, laboratory::LlhBloodTestItem, provider::Completion,
     reports::ImportedBloodTestItem,
@@ -12,6 +13,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum PromptVersion {
     V22,
+    V23,
 }
 
 pub const PRODUCTION: PromptVersion = PromptVersion::V22;
@@ -20,11 +22,13 @@ impl PromptVersion {
     pub fn id(self) -> &'static str {
         match self {
             Self::V22 => "laboratory-page-v22",
+            Self::V23 => "laboratory-page-v23",
         }
     }
     fn system_prompt(self) -> &'static str {
         match self {
             Self::V22 => include_str!("prompts/laboratory.txt"),
+            Self::V23 => &v23::SYSTEM_PROMPT,
         }
     }
 }
@@ -378,7 +382,7 @@ impl PromptVersion {
         model: &str,
         page: i64,
         catalog: &MetricCatalog,
-        _layer: Option<&crate::documents::TextLayer>,
+        layer: Option<&crate::documents::TextLayer>,
     ) -> Result<Completion, AppError> {
         let catalog_metrics = &catalog.metrics;
         let parsed = serde_json::from_str::<serde_json::Value>(&reply.response_body).ok();
@@ -387,7 +391,10 @@ impl PromptVersion {
         let mut envelope = json!({"model":model,"engine":"strata","prompt_version":self.id(),"content":content,"raw_response_body":reply.response_body});
         let mut status = reply.status_code;
         if (200..300).contains(&status) {
-            let rows = content.and_then(ModelPage::parse);
+            let rows = content.and_then(|text| match self {
+                Self::V22 => ModelPage::parse(text),
+                Self::V23 => v23::decode(text, page, catalog, layer),
+            });
             let valid = choice.is_some_and(|c| c["finish_reason"] == "stop")
                 && rows.as_ref().is_some_and(|p| {
                     p.observations.len() <= 2000
@@ -405,76 +412,8 @@ impl PromptVersion {
                     &mut rows.source_name,
                     &mut rows.warnings,
                 );
-                for observation in &mut rows.observations {
-                    observation.ocr_section_heading =
-                        observation.ocr_section_heading.take().filter(|heading| {
-                            !heading.trim().is_empty()
-                                && heading.len() <= 160
-                                && !heading.chars().any(char::is_control)
-                        });
-                    observation.ocr_metric_candidate = observation
-                        .ocr_metric_candidate
-                        .take()
-                        .filter(|id| crate::laboratory::known_ocr_metric(id, catalog_metrics));
-                    let inferred = crate::laboratory::resolved_metric(observation);
-                    let conflict = if crate::laboratory::test_code_conflicts(&observation.raw_name)
-                    {
-                        Some(
-                            "The printed test name and LOINC code identify different measurements.",
-                        )
-                    } else if inferred.is_none()
-                        && let Some(id) = observation.ocr_metric_candidate.as_deref()
-                        && !crate::laboratory::printed_units_compatible(
-                            id,
-                            crate::laboratory::metric_standard_unit(
-                                id,
-                                catalog_metrics.iter().find(|item| item.metric_id == id),
-                            ),
-                            observation,
-                        )
-                    {
-                        Some("The printed unit is incompatible with the catalog metric.")
-                    } else {
-                        None
-                    };
-                    if let Some(message) = conflict {
-                        observation.ocr_metric_candidate = None;
-                        observation.ocr_new_metric = None;
-                        if observation
-                            .ocr_mapping_note
-                            .as_deref()
-                            .is_none_or(|note| note.trim().is_empty())
-                        {
-                            observation.ocr_mapping_note = Some(message.into());
-                        }
-                    } else {
-                        if let Some(id) = inferred {
-                            observation.ocr_metric_candidate = Some(id.to_owned());
-                        }
-                        if observation.ocr_metric_candidate.is_some()
-                            || observation
-                                .ocr_new_metric
-                                .as_ref()
-                                .is_some_and(|proposal| !proposal.is_valid())
-                        {
-                            observation.ocr_new_metric = None;
-                        }
-                    }
-                    if let Some(proposal) = observation.ocr_normalization.take()
-                        && crate::laboratory::normalized(observation).is_some_and(
-                            |(value, unit)| {
-                                use std::str::FromStr;
-                                unit == proposal.unit
-                                    && rust_decimal::Decimal::from_str(&proposal.result).is_ok_and(
-                                        |proposed| {
-                                            rust_decimal::Decimal::from_str(&value) == Ok(proposed)
-                                        },
-                                    )
-                            },
-                        )
-                    {
-                        observation.ocr_normalization = Some(proposal);
-                    }
+                if self == Self::V22 {
+                    validate_v22_hints(&mut rows.observations, catalog_metrics);
                 }
                 let warnings = crate::laboratory::subcount_warnings(rows.observations.iter());
                 for (observation, warning) in rows.observations.iter_mut().zip(warnings) {
@@ -498,6 +437,76 @@ impl PromptVersion {
             response_body: envelope.to_string(),
             status_code: status,
         })
+    }
+}
+
+fn validate_v22_hints(
+    observations: &mut [ImportedBloodTestItem],
+    catalog_metrics: &[LlhBloodTestItem],
+) {
+    for observation in observations {
+        observation.ocr_section_heading =
+            observation.ocr_section_heading.take().filter(|heading| {
+                !heading.trim().is_empty()
+                    && heading.len() <= 160
+                    && !heading.chars().any(char::is_control)
+            });
+        observation.ocr_metric_candidate = observation
+            .ocr_metric_candidate
+            .take()
+            .filter(|id| crate::laboratory::known_ocr_metric(id, catalog_metrics));
+        let inferred = crate::laboratory::resolved_metric(observation);
+        let conflict = if crate::laboratory::test_code_conflicts(&observation.raw_name) {
+            Some("The printed test name and LOINC code identify different measurements.")
+        } else if inferred.is_none()
+            && let Some(id) = observation.ocr_metric_candidate.as_deref()
+            && !crate::laboratory::printed_units_compatible(
+                id,
+                crate::laboratory::metric_standard_unit(
+                    id,
+                    catalog_metrics.iter().find(|item| item.metric_id == id),
+                ),
+                observation,
+            )
+        {
+            Some("The printed unit is incompatible with the catalog metric.")
+        } else {
+            None
+        };
+        if let Some(message) = conflict {
+            observation.ocr_metric_candidate = None;
+            observation.ocr_new_metric = None;
+            if observation
+                .ocr_mapping_note
+                .as_deref()
+                .is_none_or(|note| note.trim().is_empty())
+            {
+                observation.ocr_mapping_note = Some(message.into());
+            }
+        } else {
+            if let Some(id) = inferred {
+                observation.ocr_metric_candidate = Some(id.to_owned());
+            }
+            if observation.ocr_metric_candidate.is_some()
+                || observation
+                    .ocr_new_metric
+                    .as_ref()
+                    .is_some_and(|proposal| !proposal.is_valid())
+            {
+                observation.ocr_new_metric = None;
+            }
+        }
+        if let Some(proposal) = observation.ocr_normalization.take()
+            && crate::laboratory::normalized(observation).is_some_and(|(value, unit)| {
+                use std::str::FromStr;
+                unit == proposal.unit
+                    && rust_decimal::Decimal::from_str(&proposal.result).is_ok_and(|proposed| {
+                        rust_decimal::Decimal::from_str(&value) == Ok(proposed)
+                    })
+            })
+        {
+            observation.ocr_normalization = Some(proposal);
+        }
     }
 }
 

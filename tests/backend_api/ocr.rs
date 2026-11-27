@@ -662,3 +662,201 @@ fn invalid_optional_issuer_keeps_valid_rows_and_original_provider_text() {
     assert_eq!(envelope["warnings"].as_array().unwrap().len(), 2);
     assert_eq!(envelope["content"], content);
 }
+
+pub(super) fn v23_row() -> Value {
+    json!({"raw_name":"Synthetic analyte","raw_lab_code":null,"raw_result":"Negative",
+        "result_kind":"qualitative","raw_unit":"mg/dL","reference_range":null,"report_flag":null,
+        "sampled_at":null,"date_origin":"none","date_printed":null,"section_heading":null,
+        "specimen":null,"notes":null,"negative_threshold":null,
+        "proposal":{"kind":"unresolved","metric_id":null,"new_name":null,"new_unit":null,"note":null},
+        "source":{"page":1,"quote":"Synthetic analyte Negative mg/dL","bounding_box":null}})
+}
+
+pub(super) fn v23_page(rows: Value) -> Value {
+    json!({"schema_version":"laboratory-page-v23","page":1,"report_title":null,"source_name":null,
+        "document_dates":[],"observations":rows,"warnings":[]})
+}
+
+pub(super) fn model_reply(page: &Value) -> Value {
+    json!({"choices":[{"finish_reason":"stop","message":{"content":page.to_string()}}]})
+}
+
+fn decode_v23(page: &Value, catalog: &ocr::MetricCatalog) -> (u16, Value) {
+    let completion = Completion {
+        status_code: 200,
+        response_body: model_reply(page).to_string(),
+    };
+    let reply = ocr::PromptVersion::V23
+        .decode(completion, "fixture", 1, catalog, None)
+        .unwrap();
+    (
+        reply.status_code,
+        serde_json::from_str(&reply.response_body).unwrap(),
+    )
+}
+
+#[test]
+fn v23_isolates_rows_and_preserves_printed_payload_and_thresholds() {
+    let catalog = ocr::MetricCatalog::default();
+    let mut row = v23_row();
+    row["notes"] = json!("Assay note");
+    row["negative_threshold"] =
+        json!({"comparator":"<","value":"0.1","unit":"mg/dL","quote":"Negative: <0.1 mg/dL"});
+    let mut inclusive = row.clone();
+    inclusive["negative_threshold"]["comparator"] = json!("<=");
+    inclusive["negative_threshold"]["quote"] = json!("Negative: <=0.1 mg/dL");
+    let (status, page) = decode_v23(&v23_page(json!([row, {}, inclusive])), &catalog);
+    assert_eq!(status, 200);
+    assert_eq!(page["observations"].as_array().unwrap().len(), 2);
+    assert!(
+        page["warnings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("Row 2 could not be read")
+    );
+    let first = &page["observations"][0];
+    assert_eq!(
+        first["notes"],
+        "Assay note\nReported negative threshold: <0.1 mg/dL\nNegative: <0.1 mg/dL"
+    );
+    assert_eq!(
+        page["observations"][1]["notes"],
+        "Assay note\nNegative: <=0.1 mg/dL"
+    );
+    let v22 = wrap_v22(
+        Completion {
+            status_code: 200,
+            response_body: model_reply(&json!([first])).to_string(),
+        },
+        "fixture",
+        1,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&v22.response_body).unwrap()["observations"][0],
+        *first
+    );
+    assert!(first.get("ocr_normalization").is_none() && first["metric_id"].is_null());
+}
+
+#[test]
+fn v23_requires_printed_date_and_positive_identity_and_unit_evidence() {
+    let mut catalog = ocr::MetricCatalog::default();
+    catalog
+        .metrics
+        .push(longlivehealth::laboratory::LlhBloodTestItem {
+            metric_id: "custom:fixture".into(),
+            name: "Synthetic analyte".into(),
+            standard_unit: "".into(),
+        });
+    let mut row = v23_row();
+    row["proposal"]["kind"] = json!("existing");
+    row["date_origin"] = json!("row");
+    row["sampled_at"] = json!("2024-05-06");
+    row["date_printed"] = json!("May 6");
+    row["raw_result"] = json!("42");
+    for (name, id, accepted) in [
+        ("Synthetic analyte", "unknown", false),
+        ("Other label", "custom:fixture", false),
+        ("Urine clarity", "urine_clarity", false),
+        ("Synthetic analyte", "custom:fixture", true),
+    ] {
+        row["raw_name"] = json!(name);
+        row["proposal"]["metric_id"] = json!(id);
+        let (status, page) = decode_v23(&v23_page(json!([row])), &catalog);
+        assert_eq!(status, 200);
+        assert_eq!(
+            page["observations"][0]["ocr_metric_candidate"].as_str(),
+            accepted.then_some(id)
+        );
+        assert!(page["observations"][0]["sampled_at"].is_null());
+        assert_eq!(page["warnings"].as_array().unwrap().len(), 1);
+    }
+    row["result_kind"] = json!("not_performed");
+    row["raw_result"] = json!("未检测");
+    let (_, page) = decode_v23(&v23_page(json!([row])), &catalog);
+    assert!(page["observations"][0]["ocr_metric_candidate"].is_null());
+    assert_eq!(
+        page["observations"][0]["ocr_mapping_note"],
+        "No measurement was performed."
+    );
+}
+
+#[test]
+fn v23_requires_every_schema_key_and_the_correct_envelope() {
+    let catalog = ocr::MetricCatalog::default();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../src/backend_api/prompts/laboratory-v23.schema.json"
+    ))
+    .unwrap();
+    let mut row = v23_row();
+    row["negative_threshold"] =
+        json!({"comparator":"<","value":"1","unit":"mg/dL","quote":"Negative: <1 mg/dL"});
+    let mut page = v23_page(json!([row]));
+    page["document_dates"] = json!([{"kind":"collection","date":"2024-05-06","printed":"May 6","quote":"Collected May 6"}]);
+    for (path, schema_path, isolated) in [
+        ("", "", false),
+        ("/document_dates/0", "/$defs/document_date", false),
+        ("/observations/0", "/$defs/row", true),
+        (
+            "/observations/0/proposal",
+            "/$defs/row/properties/proposal",
+            true,
+        ),
+        (
+            "/observations/0/source",
+            "/$defs/row/properties/source",
+            true,
+        ),
+        (
+            "/observations/0/negative_threshold",
+            "/$defs/row/properties/negative_threshold/anyOf/1",
+            true,
+        ),
+    ] {
+        let keys: std::collections::BTreeSet<_> = page
+            .pointer(path)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let required = schema.pointer(schema_path).unwrap()["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(keys, required);
+        for key in keys {
+            let mut invalid = page.clone();
+            invalid
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            let (status, result) = decode_v23(&invalid, &catalog);
+            if isolated {
+                assert_eq!(status, 200);
+                assert_eq!(result["observations"], json!([]));
+            } else {
+                assert_eq!(status, 422);
+            }
+        }
+    }
+    assert_eq!(
+        decode_v23(&page, &catalog).1["observations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for (key, value) in [("page", json!(2)), ("schema_version", json!("wrong"))] {
+        let mut invalid = page.clone();
+        invalid[key] = value;
+        assert_eq!(decode_v23(&invalid, &catalog).0, 422);
+    }
+}
