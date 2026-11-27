@@ -41,9 +41,17 @@ fn gold(row: &Value) -> Value {
         "snapshot_payload_sha256":hex::encode(Sha256::digest(serde_json::to_vec(&typed).unwrap()))})
 }
 
-fn decisions(path: &Path, id: &str, rows: &[Value]) {
-    let count = rows.iter().filter(|r| r["action"] == "submit_gold").count();
-    let data = json!({"version":1,"sequence":[id],"reports":[{"report_id":id,"gold_rows":count,"rows":rows}]});
+fn decisions(path: &Path, reports: &[(&str, &[Value])]) {
+    let sequence: Vec<_> = reports.iter().map(|(id, _)| id).collect();
+    let reports: Vec<_> = reports
+        .iter()
+        .map(|(id, rows)| {
+            let count = rows.iter().filter(|r| r["action"] == "submit_gold").count();
+            json!({"report_id":id,"gold_rows":count,"rows":rows})
+        })
+        .collect();
+    let data = json!({"version":1,"sequence":sequence,"reports":reports,
+        "match":"synthetic key rules","owner_questions":[{"question":"Synthetic owner question?"}]});
     std::fs::write(path.join("decisions.json"), data.to_string()).unwrap();
 }
 
@@ -164,6 +172,9 @@ async fn rescan_overlays_and_restores_gold_and_stages_checks_and_reverts_new_row
     overlay["default"] = json!("keep_gold");
     overlay["alternative_fields"] = json!({"reference_range":"synthetic alternative"});
     let mut restore = gold(named(&original, "Omitted fixture"));
+    // LOINC MapTo lists 2345-7 (the built-in glucose code) as the replacement for 6777-7.
+    restore["fields"]["raw_name"] = json!("Omitted fixture (6777-7)");
+    restore["restore_payload"]["unmapped_choice"] = json!({"kind":"unmapped"});
     restore["owner_question"] = json!("fixture note?");
     restore["default"] = json!("alternative_fields");
     restore["alternative_fields"] = json!({"notes":"Synthetic owner selection"});
@@ -180,7 +191,19 @@ async fn rescan_overlays_and_restores_gold_and_stages_checks_and_reverts_new_row
         json!({"key":key("Held fixture"),"action":"never_submit","class":"fixture"}),
         json!({"key":key("Wait fixture"),"action":"leave_pending","class":"fixture"}),
     ]);
-    decisions(path, &report, &decisions_rows);
+    for row in &mut decisions_rows {
+        row["runs"] = json!([1, 2]);
+        row["pdftotext_verified"] = json!(true);
+        match row["action"].as_str().unwrap() {
+            "submit_gold" => {
+                row["adjudicated_fields"] = json!(["raw_result"]);
+                row["v23_printed_name"] = json!("Synthetic printed label");
+            }
+            "leave_pending" | "never_submit" => row["expect"] = json!({"raw_unit":"mg/dL"}),
+            _ => {}
+        }
+    }
+    decisions(path, &[(&report, &decisions_rows)]);
     assert_eq!(
         phase(path, &report, "preflight", false, true).await["rows_to_delete"],
         2
@@ -216,11 +239,33 @@ async fn rescan_overlays_and_restores_gold_and_stages_checks_and_reverts_new_row
     // The second gold row fails after the first change inside the same transaction.
     let mut invalid_gold = decisions_rows.clone();
     invalid_gold[1]["fields"]["raw_unit"] = json!("synthetic unsupported unit");
-    decisions(path, &report, &invalid_gold);
+    decisions(path, &[(&report, &invalid_gold)]);
     let failed = phase(path, &report, "apply", false, false).await;
     assert!(failed["error"].as_str().unwrap().contains("incompatible"));
+    assert_eq!(failed["analysis_queued"], false);
+    assert_eq!(failed["loinc_links"], json!([]));
     assert_eq!(state.database.report(&user, &report).await.unwrap(), before);
-    decisions(path, &report, &decisions_rows);
+    decisions(path, &[(&report, &decisions_rows)]);
+    // Record each committed queue write. The account's queue retains only the newest request.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(path.join("database.sqlite")),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "
+        CREATE TABLE recorded_requests (request_id TEXT);
+        CREATE TRIGGER record_insert AFTER INSERT ON report_analysis_requests BEGIN
+            INSERT INTO recorded_requests VALUES (NEW.request_id);
+        END;
+        CREATE TRIGGER record_update AFTER UPDATE ON report_analysis_requests BEGIN
+            INSERT INTO recorded_requests VALUES (NEW.request_id);
+        END;
+    ",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let applied = phase(path, &report, "apply", false, false).await;
     assert_eq!(applied["rows"][2]["outcome"], "submitted", "{applied}");
     assert_eq!(applied["rows"][3]["outcome"], "expect_mismatch");
@@ -233,7 +278,34 @@ async fn rescan_overlays_and_restores_gold_and_stages_checks_and_reverts_new_row
             .contains("Name mismatch")
     );
     assert_eq!(applied["analysis_queued"], true);
+    let queued: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT request_id) FROM recorded_requests")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(queued, 2); // One gold batch and one accepted new row.
+    let links = applied["loinc_links"].as_array().unwrap();
+    assert_eq!(links.len(), 1);
+    assert!(
+        links[0]["glucose"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["code"] == "6777-7")
+    );
+    assert_eq!(
+        applied["reverted_rows_marked_edited"],
+        json!([
+            named(&before, "Warning fixture")["observation_id"],
+            named(&before, "Creatinine")["observation_id"],
+        ])
+    );
     let final_doc = state.database.report(&user, &report).await.unwrap();
+    // One gold write plus two writes for each of the three staged rows.
+    assert_eq!(
+        final_doc["report"]["revision"],
+        before["report"]["revision"].as_i64().unwrap() + 7
+    );
     let gold = named(&final_doc, "Reviewed fixture");
     assert_eq!(gold["status"], "submitted");
     assert_eq!(
@@ -242,7 +314,8 @@ async fn rescan_overlays_and_restores_gold_and_stages_checks_and_reverts_new_row
     );
     assert_eq!(gold["payload"]["raw_result"], reviewed["raw_result"]);
     assert!(gold["payload"]["reference_range"].is_null());
-    let restored = named(&final_doc, "Omitted fixture");
+    let restored = named(&final_doc, "Omitted fixture (6777-7)");
+    assert!(restored["payload"].get("unmapped_choice").is_none());
     assert_eq!(restored["payload"]["source"], missing["source"]);
     assert_eq!(restored["payload"]["notes"], "Synthetic owner selection");
     assert_ne!(
@@ -302,7 +375,7 @@ async fn preflight_guards_the_snapshot_and_failed_rescan_retry_and_restore() {
     )
     .await;
     let good = gold(named(&document, "Restore fixture"));
-    decisions(path, &report, std::slice::from_ref(&good));
+    decisions(path, &[(&report, std::slice::from_ref(&good))]);
     assert!(
         phase(path, &report, "preflight", false, false).await["error"]
             .as_str()
@@ -312,7 +385,7 @@ async fn preflight_guards_the_snapshot_and_failed_rescan_retry_and_restore() {
     finish(&state, false).await;
     let mut bad = good.clone();
     bad["snapshot_payload_sha256"] = json!("0".repeat(64));
-    decisions(path, &report, &[bad]);
+    decisions(path, &[(&report, &[bad])]);
     assert!(
         phase(path, &report, "rescan", false, false).await["error"]
             .as_str()
@@ -325,14 +398,14 @@ async fn preflight_guards_the_snapshot_and_failed_rescan_retry_and_restore() {
     );
     let mut unknown = good.clone();
     unknown["fields"]["metric_id"] = json!(format!("custom:{}", uuid::Uuid::new_v4()));
-    decisions(path, &report, &[unknown]);
+    decisions(path, &[(&report, &[unknown])]);
     assert!(
         phase(path, &report, "preflight", false, false).await["error"]
             .as_str()
             .unwrap()
             .contains("unavailable")
     );
-    decisions(path, &report, &[good]);
+    decisions(path, &[(&report, &[good])]);
     phase(path, &report, "apply", true, false).await;
     let mut failed_jobs = Vec::new();
     for _ in 0..2 {
@@ -353,7 +426,9 @@ async fn preflight_guards_the_snapshot_and_failed_rescan_retry_and_restore() {
             .is_empty()
     );
     phase(path, &report, "apply", false, false).await;
-    phase(path, &report, "apply", true, true).await;
+    let applied = phase(path, &report, "apply", true, true).await;
+    assert_eq!(applied["analysis_queued"], false);
+    assert_eq!(applied["reverted_rows_marked_edited"], json!([]));
     phase(path, &report, "apply", true, false).await;
     assert_eq!(
         phase(path, &report, "verify", false, true).await["submitted"],
@@ -363,6 +438,74 @@ async fn preflight_guards_the_snapshot_and_failed_rescan_retry_and_restore() {
     assert_eq!(
         restored["observations"][0]["payload"],
         document["observations"][0]["payload"]
+    );
+}
+
+#[tokio::test]
+async fn same_source_reprint_is_filtered_by_rescan_and_restored_from_gold() {
+    let (directory, mut state) = fixture().await;
+    let path = directory.path();
+    let user = add_user(&state, USER).await.user_id;
+    let earlier = archive(&state, USER).await;
+    let reprint = archive(&state, USER).await;
+    let duplicate = payload("Glucose", "71.375");
+    let typed = serde_json::from_value(duplicate.clone()).unwrap();
+    for id in [&earlier, &reprint] {
+        crate::seed_legacy_submitted_observation(
+            &directory,
+            &user,
+            id,
+            Some("Fixture Lab"),
+            &typed,
+        )
+        .await;
+        finish(&state, false).await;
+    }
+    let earlier_doc = state.database.report(&user, &earlier).await.unwrap();
+    let original = state.database.report(&user, &reprint).await.unwrap();
+    let reviewed = named(&original, "Glucose");
+    decisions(
+        path,
+        &[
+            (&earlier, &[gold(named(&earlier_doc, "Glucose"))]),
+            (&reprint, &[gold(reviewed)]),
+        ],
+    );
+    let preflight = phase(path, &reprint, "preflight", false, true).await;
+    assert_eq!(preflight["sequence_index"], 1);
+    let (_, ()) = tokio::join!(phase(path, &reprint, "rescan", false, true), async {
+        await_queued(&state, &user, &reprint).await;
+        worker_result(
+            &mut state,
+            vec![duplicate, payload("Distinct fixture", "81.875")],
+        )
+        .await;
+    });
+    let rescanned = state.database.observations(&user, &reprint).await.unwrap();
+    assert_eq!(rescanned.len(), 1);
+    assert_eq!(rescanned[0].payload.raw_name, "Distinct fixture");
+    let plan = phase(path, &reprint, "plan", false, true).await;
+    assert_eq!(plan["rows"][0]["action"], "restore_gold");
+    phase(path, &reprint, "apply", false, true).await;
+    let verified = phase(path, &reprint, "verify", false, true).await;
+    assert_eq!(verified["submitted"], 1);
+    assert!(
+        verified["visible_in_history"].as_u64().unwrap() <= verified["submitted"].as_u64().unwrap()
+    );
+    let restored = state.database.report(&user, &reprint).await.unwrap();
+    assert_eq!(named(&restored, "Glucose")["payload"], reviewed["payload"]);
+    assert_eq!(
+        state.database.report(&user, &earlier).await.unwrap(),
+        earlier_doc
+    );
+    assert_eq!(
+        state
+            .database
+            .submitted_observations(&user)
+            .await
+            .unwrap()
+            .len(),
+        1
     );
 }
 
@@ -378,23 +521,50 @@ async fn ambiguous_candidates_and_edited_ocr_drafts_refuse_without_writes() {
         .rescan_report(&user, &report, 1)
         .await
         .unwrap();
-    let first = payload("Duplicate fixture", "37.875");
-    let mut second = payload("Duplicate fixture", "78.125");
+    let printed = "Ｆixture A (2345-7)";
+    let mut first = payload(printed, "37.875");
+    first["raw_unit"] = json!("µg/dL");
+    first["source"]["quote"] = json!(format!("{printed} 37.875 µg/dL 2040-04-17"));
+    let mut second = payload(printed, "78.125");
     second["raw_unit"] = json!("mg/L");
-    second["source"]["quote"] = json!("Fixture Duplicate fixture 78.125 mg/L 2040-04-17");
-    worker_result(&mut state, vec![first, second]).await;
-    let mut decision =
-        json!({"key":key("Duplicate fixture"),"action":"leave_pending","class":"fixture"});
-    decisions(path, &report, &[decision.clone()]);
+    second["source"]["quote"] = json!(format!("{printed} 78.125 mg/L 2040-04-17"));
+    let mut coded = payload("Fixture B", "47.375");
+    coded["raw_lab_code"] = json!("2345-7");
+    worker_result(&mut state, vec![first, second, coded]).await;
+    let mut decision = json!({"key":key("Fixture A"),"action":"leave_pending","class":"fixture"});
+    decision["key"]["loinc"] = json!("2345-7");
+    decision["key"]["unit"] = json!("μg/dl"); // Greek mu, as Python casefold produces.
+    let mut coded_decision =
+        json!({"key":key("Fixture B"),"action":"leave_pending","class":"fixture"});
+    coded_decision["key"]["loinc"] = json!("2345-7");
+    coded_decision["key"]["lab_code"] = json!("2345-7");
+    decisions(
+        path,
+        &[(&report, &[decision.clone(), coded_decision.clone()])],
+    );
     let before = state.database.report(&user, &report).await.unwrap();
     for name in ["plan", "apply"] {
         assert!(phase(path, &report, name, false, false).await["ambiguous_key"].is_object());
     }
     assert_eq!(before, state.database.report(&user, &report).await.unwrap());
     decision["key"]["unit_disambiguates"] = json!(true);
-    decisions(path, &report, &[decision]);
+    decisions(path, &[(&report, &[decision, coded_decision])]);
     let planned = phase(path, &report, "plan", false, true).await;
-    assert_eq!(planned["rows"][1]["action"], "unmatched_pending");
+    let micrograms = before["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["payload"]["raw_unit"] == "µg/dL")
+        .unwrap();
+    assert_eq!(
+        planned["rows"][0]["observation_id"],
+        micrograms["observation_id"]
+    );
+    assert_eq!(
+        planned["rows"][1]["observation_id"],
+        named(&before, "Fixture B")["observation_id"]
+    );
+    assert_eq!(planned["rows"][2]["action"], "unmatched_pending");
     let row = &before["observations"][0];
     let mut edited = row["payload"].clone();
     edited["notes"] = json!("Synthetic draft edit");

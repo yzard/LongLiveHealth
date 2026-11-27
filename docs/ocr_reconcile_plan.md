@@ -35,6 +35,8 @@ longlivehealth --data-dir /data reconcile-report \
 
 The phases are separate, so that the operator can inspect the output between steps. `preflight`, `plan` and `verify` are read-only, and they are the dry run. Each phase prints one JSON summary and exits non-zero on any refusal.
 
+After the command selects a report, `sequence_index` gives its zero-based position in the decisions file. The operator controls the processing order.
+
 | phase | reused code path | behavior |
 |---|---|---|
 | preflight | `report_summary`, `observations`, `custom_metrics`, `lab_metric_metadata::clinical_groups` | Refuse in each of these conditions:<br>- the report has an active job;<br>- the set of submitted rows differs from the decisions snapshot (same observation IDs and `sha256(payload_json)`);<br>- a pending draft has user edits;<br>- a decided `metric_id` is not available to the account.<br>Print the number of rows that the rescan will delete. |
@@ -42,6 +44,8 @@ The phases are separate, so that the operator can inspect the output between ste
 | plan | `Database::observations` | Match the pending rows to the decisions file and print the action for each row. Print the gold/v23 differences. Write nothing. Exit non-zero if a key is ambiguous. |
 | apply | `Database::submit_report_changes(user, submission, analysis_enabled, None)` | Execute the plan, as described below. |
 | verify | `observations`, `submitted_observations` | Check the postconditions below. |
+
+A timeout ends the command after 60 minutes. The worker continues the job. Wait for the job to finish. If it succeeds, continue with `plan`. If it fails and the report is empty, run `rescan` again to retry the job.
 
 The read-only check for edited drafts needs one new query constant. It uses the condition that `RESCAN_OVERLAPS` already uses: `candidate_key IS NULL OR ocr_revision != current_revision`. This query is not a schema change.
 
@@ -68,8 +72,14 @@ A decision matches only when exactly one pending row has its key. In all other c
    3. Read the row again. Continue only if `resolved_metric_id` equals the decided ID and `browse_issues` is empty. This is the same rule as the Ready to Submit button.
    4. Submit the row.
    5. If step 3 fails or the submit returns 400 (for example `loinc_mapping_unverified`), save the original candidate payload again as pending, and report the row.
+      Staging and reverting advance the row revision. The row keeps its original payload and now counts as a user-edited draft.
+      Future OCR refreshes skip edited drafts. A later rescan of another report from the same source can suppress an identical candidate.
+      The apply summary lists the observation IDs of all successfully reverted drafts in `reverted_rows_marked_edited`.
 3. **All other rows.** Rows marked `leave_pending` or `never_submit`, and pending rows that no decision matches, stay pending. The tool reports them.
-4. Only the last submit request of a report passes the configured `analysis_enabled`. Earlier requests pass `false`, so that each report queues one analysis request.
+4. Pass the configured `analysis_enabled` on the gold request and each new-row submission. Staging and reverting leave analysis off.
+   Each successful submission with analysis enabled replaces the account's queued request. The worker discards superseded requests when it prepares analysis.
+   The summary sets `analysis_queued` to true if any submission queued analysis, even if a later row fails.
+   The `loinc_links` array records each committed request's `updated_metric_loinc` map, with the resulting LOINC entries for each changed item ID.
 5. `--restore-only` is for a rescan that failed. A failed rescan publishes no rows. This option restores all gold rows as new submitted observations and does nothing else.
 
 The tool never sends `context`. It changes no report metadata, moves no files and creates no items. It refuses a decision that would create a new item.
@@ -100,6 +110,16 @@ The tool reads only these fields and rejects unknown actions. A row with an unre
 ## Procedure
 
 1. Add a behavioral test with a temporary database and a stub OCR job outcome. It must cover these cases: gold overlay, gold restore, ambiguous key, an `expect` mismatch, stage/verify/revert, refusal for a snapshot mismatch, and `--restore-only`. Run fmt, Clippy and the backend tests in Docker. Build and deploy the image. The image change adds only the subcommand.
+
+   1b. Rehearse gold restoration before the first production rescan.
+
+   - Restore a backup to a separate scratch `--data-dir`. Use that directory for every rehearsal command.
+   - In the scratch configuration, set `llm.base_url` to an unreachable address. Set `server.listen` to an unused local port on the loopback address.
+   - Start a separate `serve` process with the scratch configuration.
+   - For each report in `sequence`, run `preflight`, then `rescan`. Wait for the job to reach `failed`.
+   - Run `apply --restore-only`, then `verify` for that report. This exercises the same submission checks as the gold overlay.
+   - Require all 10 reports to pass `verify` before proceeding to production. Stop the scratch server and delete the scratch copy after the rehearsal.
+
 2. Take a fresh backup immediately before you start. The backup from earlier today is from before the session, but a restore also discards any later activity in the app.
 3. For each report, in the order of the decisions `sequence`, run the phases below. Start with the smallest report as a canary. Process the two reports of the same source that share reprinted results last, one after the other.
    ```
@@ -128,6 +148,8 @@ After all reports:
 
 ## Rollback
 
+After `apply --restore-only`, the extraction job stays failed and the app shows Retry. Do not use Retry for that report. A retry adds new v23 pending rows alongside the restored gold rows.
+
 Do this only when a report cannot be repaired with `--restore-only`:
 
 1. Stop the container.
@@ -138,6 +160,6 @@ Rescan writes no raw originals, so the archive needs no restore. Rollback discar
 
 ## Lifecycle
 
-The subcommand is a one-time tool. Remove it in the commit after verification, and keep this document as the record.
+The subcommand is a one-time tool. Remove it and its direct `unicase` and `unicode-normalization` dependencies in the commit after verification. Keep this document as the record.
 
 The tool only works around a product gap: rescan discards reviewed results. A permanent operator path that writes user results without a session would increase the admin surface. The durable fix is in the product: a rescan that keeps submitted rows and offers the new extraction for review. That fix is not in the scope of this plan.

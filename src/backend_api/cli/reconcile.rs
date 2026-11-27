@@ -137,6 +137,7 @@ impl Key {
             loinc: loinc.map(str::to_owned),
             lab_code,
             unit: payload.raw_unit.as_ref().map(|s| {
+                // Match Python casefold: lowercase alone does not fold the micro sign (µ) to Greek μ.
                 unicase::UniCase::new(s.split_whitespace().collect::<Vec<_>>().join(" "))
                     .to_folded_case()
             }),
@@ -163,8 +164,12 @@ impl Decision {
 }
 
 impl DecisionsFile {
-    fn select(self, id: &str) -> Result<ReportDecisions, AppError> {
-        if self.version != 1 || self.sequence.iter().filter(|s| *s == id).count() != 1 {
+    fn select(self, id: &str) -> Result<(usize, ReportDecisions), AppError> {
+        let mut positions = self.sequence.iter().enumerate().filter(|(_, s)| *s == id);
+        let Some((sequence_index, _)) = positions.next() else {
+            return Err(AppError::Invalid("Report missing from decisions sequence"));
+        };
+        if self.version != 1 || positions.next().is_some() {
             return Err(AppError::Invalid(
                 "Unsupported decisions version or report sequence",
             ));
@@ -220,7 +225,7 @@ impl DecisionsFile {
         if ids.len() != report.gold_rows {
             return Err(AppError::Invalid("Gold count differs from decisions"));
         }
-        Ok(report)
+        Ok((sequence_index, report))
     }
 }
 
@@ -235,6 +240,7 @@ impl Gold {
         for (field, reviewed) in &self.fields {
             value[field] = reviewed.clone();
         }
+        value["unmapped_choice"] = Value::Null;
         serde_json::from_value(value).map_err(|_| AppError::Invalid("Invalid reviewed payload"))
     }
 }
@@ -404,7 +410,8 @@ async fn execute(directory: &Path, args: &Arguments, summary: &mut Value) -> Res
     }
     let file: DecisionsFile = serde_json::from_reader(std::fs::File::open(&args.decisions)?)
         .map_err(|_| AppError::Invalid("Invalid decisions file or unknown action"))?;
-    let report = file.select(&args.report_id)?;
+    let (sequence_index, report) = file.select(&args.report_id)?;
+    summary["sequence_index"] = json!(sequence_index);
     let config = Config::load(directory)?;
     let db = Database::open_existing(&config.data_dir).await?;
     let user = db
@@ -475,8 +482,15 @@ async fn execute(directory: &Path, args: &Arguments, summary: &mut Value) -> Res
         user: &user,
         report: &report.report_id,
         revision: snapshot.revision,
+        loinc_links: Vec::new(),
+        analysis_queued: false,
+        reverted_rows_marked_edited: Vec::new(),
     };
-    writer.apply(plan, config.analysis_enabled, summary).await
+    let result = writer.apply(plan, config.analysis_enabled, summary).await;
+    summary["loinc_links"] = Value::Array(writer.loinc_links);
+    summary["analysis_queued"] = json!(writer.analysis_queued);
+    summary["reverted_rows_marked_edited"] = json!(writer.reverted_rows_marked_edited);
+    result
 }
 
 async fn wait_for_job(
@@ -622,6 +636,9 @@ struct Writer<'a> {
     user: &'a str,
     report: &'a str,
     revision: i64,
+    loinc_links: Vec<Value>,
+    analysis_queued: bool,
+    reverted_rows_marked_edited: Vec<String>,
 }
 
 impl Writer<'_> {
@@ -640,6 +657,10 @@ impl Writer<'_> {
             .db
             .submit_report_changes(self.user, request, analysis, None)
             .await?;
+        if let Some(links) = document.get("updated_metric_loinc") {
+            self.loinc_links.push(links.clone());
+        }
+        self.analysis_queued |= document["analysis_trigger"]["status"] == "queued";
         self.revision = document["report"]["revision"]
             .as_i64()
             .ok_or(AppError::Internal)?;
@@ -652,49 +673,18 @@ impl Writer<'_> {
         analysis: bool,
         summary: &mut Value,
     ) -> Result<(), AppError> {
-        let mut last_submission = None;
         let mut refused = plan.refused;
-        let mut queued = false;
         if !plan.gold.is_empty() {
             let count = plan.gold.len();
-            queued = analysis && plan.new_rows.is_empty();
-            last_submission = Some(self.save(plan.gold, queued).await?);
+            self.save(plan.gold, analysis).await?;
             summary["gold_submitted"] = json!(count);
         }
-        let mut new_rows = plan.new_rows.into_iter().peekable();
-        while let Some(row) = new_rows.next() {
-            let enable = analysis && new_rows.peek().is_none();
+        for row in plan.new_rows {
             let action = &mut summary["rows"][row.decision];
-            match self.submit_if_ready(&row, enable, action).await? {
-                Some(document) => {
-                    last_submission = Some(document);
-                    queued = enable;
-                }
-                None => refused = true,
+            if !self.submit_if_ready(&row, analysis, action).await? {
+                refused = true;
             }
         }
-        if analysis
-            && !queued
-            && let Some(document) = last_submission
-        {
-            // The last prospective submit can fail its readiness or transaction checks.
-            // Re-submit one unchanged accepted row at its known revision to queue analysis once.
-            let row = document["observations"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|r| r["status"] == "submitted"))
-                .ok_or(AppError::Internal)?;
-            self.save(
-                vec![existing_change(
-                    row,
-                    serde_json::from_value(row["payload"].clone())?,
-                    ReportResultStatus::Submitted,
-                )?],
-                true,
-            )
-            .await?;
-            queued = true;
-        }
-        summary["analysis_queued"] = json!(queued);
         if refused {
             return Err(AppError::Invalid("Some new results require review"));
         }
@@ -706,7 +696,7 @@ impl Writer<'_> {
         row: &NewRow<'_>,
         analysis: bool,
         action: &mut Value,
-    ) -> Result<Option<Value>, AppError> {
+    ) -> Result<bool, AppError> {
         let mut mapped = row.candidate.payload.clone();
         mapped.metric_id = Some(row.metric_id.to_owned());
         mapped.unmapped_choice = None;
@@ -737,9 +727,9 @@ impl Writer<'_> {
         if staged["resolved_metric_id"] == row.metric_id && issues.is_empty() {
             let submit = existing_change(staged, mapped, ReportResultStatus::Submitted)?;
             match self.save(vec![submit], analysis).await {
-                Ok(document) => {
+                Ok(_) => {
                     action["outcome"] = json!("submitted");
-                    return Ok(Some(document));
+                    return Ok(true);
                 }
                 Err(
                     error @ (AppError::Invalid(_)
@@ -761,8 +751,10 @@ impl Writer<'_> {
             ReportResultStatus::Pending,
         )?;
         self.save(vec![revert], false).await?;
+        self.reverted_rows_marked_edited
+            .push(row.candidate.observation_id.clone());
         action["outcome"] = json!("reverted_pending");
-        Ok(None)
+        Ok(false)
     }
 }
 
