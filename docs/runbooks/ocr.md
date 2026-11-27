@@ -49,3 +49,6 @@ Renaming a Browse metric preserves its ID. Previously reported metrics with a sa
 Rescan release verification (2026-10-30): API image `report-rescan-20261030` deployed on NAS; Android Build 15 installed and packaged at `/longlivehealth.apk`; iOS Build 69 signed and installed. Rust checks passed with 199 tests and 2 pre-existing ignored tests. Both dedicated mobile action-row/cancel checks passed; no real report was rescanned during acceptance. The longer iOS `testLargeReportCountAndSourceEditing` passed the new action-row checks, report editing/confirmation and long scrolling, but failed at its final marker-editor tap (Cancel was absent); that broader editor check is not counted as passed. APK SHA256: `be5a2e91052d4d90b41f0d8af2979446da5f42a85955daa9f78ed2f7d2480c64`.
 
 生产 worker 使用 `laboratory-page-v22`。运行实时合成检查 `unified_inference.py` 时，使用 `--expected-model` 指定该次测试的模型。
+
+The evaluation prompt for v23 includes its JSON schema. The decoder validates the response in Rust.
+Server enforcement of `response_format.json_schema` is unverified. The two-call page smoke test does not test grammar enforcement.
