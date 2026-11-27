@@ -288,3 +288,72 @@ async fn measurement_bounds_include_manual_weight_but_ignore_deleted_and_unrelat
         assert_eq!(bounds, expected, "{kind}");
     }
 }
+
+#[tokio::test]
+async fn coded_results_stay_charted_unless_the_title_identifies_another_item() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use longlivehealth::metric_history::{HistoryRequest, history};
+
+    let (_dir, state) = crate::fixture().await;
+    let user = crate::add_user(&state, "clinical").await;
+    let connection = crate::connect_platform(&state.database, &user.user_id, "apple_health").await;
+    let kind = "HKClinicalTypeIdentifierLabResultRecord";
+    let mut records = Vec::new();
+    for (id, title, code, value, unit) in [
+        ("conflict", "Sodium", "6690-2", 5, "10^9/L"),
+        ("unknown", "CBC W/ DIFF - WBC", "6690-2", 6, "10^9/L"),
+        ("matched", "White blood cell count", "6690-2", 7, "10^9/L"),
+        ("ketone", "Ketone, Urine", "2514-8", 2, "mg/dL"),
+    ] {
+        let observation = json!({"resourceType":"Observation","status":"final","effectiveDateTime":"2020-01-01",
+            "code":{"text":title,"coding":[{"system":"http://loinc.org","code":code}]},
+            "valueQuantity":{"value":value,"unit":unit}});
+        let mut record = crate::health_batch::record(
+            id,
+            json!({"fhir":{"data_base64":STANDARD.encode(observation.to_string())}}),
+        );
+        record.record_type = kind.into();
+        records.push(record);
+    }
+    let mut batch = crate::health_batch::batch(&connection.connection_id, records);
+    batch.record_type = kind.into();
+    state
+        .database
+        .sync_health(&user.user_id, batch)
+        .await
+        .unwrap();
+    let read = |id: &str| {
+        history(
+            &state.database,
+            &user.user_id,
+            HistoryRequest {
+                metric_id: id.into(),
+            },
+        )
+    };
+    let wbc = read("wbc").await.unwrap();
+    let records = wbc["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    let pending = records
+        .iter()
+        .find(|row| row["status"] == "pending")
+        .unwrap();
+    assert_eq!(pending["original"]["code"]["text"], "Sodium");
+    let points = wbc["points"].as_array().unwrap();
+    assert_eq!(points.len(), 2);
+    for title in ["CBC W/ DIFF - WBC", "White blood cell count"] {
+        assert!(
+            points
+                .iter()
+                .any(|point| point["original"]["clinical_observation"]["code"]["text"] == title)
+        );
+    }
+    let ketones = read("urine_ketones").await.unwrap();
+    assert_eq!(ketones["records"][0]["status"], "final");
+    assert_eq!(
+        ketones["records"][0]["original"]["valueQuantity"],
+        json!({"value":2,"unit":"mg/dL"})
+    );
+    assert_eq!(ketones["points"].as_array().unwrap().len(), 1);
+    assert_eq!(ketones["points"][0]["unit"], "mg/dL");
+}

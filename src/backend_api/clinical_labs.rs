@@ -517,34 +517,3 @@ fn display_value(candidate: &Value) -> String {
         .map(|(_, v)| v.to_string())
         .unwrap_or_else(|| "No result value supplied".into())
 }
-
-#[cfg(test)]
-mod identity_tests {
-    use super::*;
-
-    #[test]
-    fn coded_results_stay_charted_unless_the_title_identifies_another_item() {
-        let mut observation = json!({"resourceType":"Observation","status":"final",
-            "code":{"text":"Sodium","coding":[{"system":"http://loinc.org","code":"6690-2"}]},
-            "valueQuantity":{"value":5,"code":"10^9/L"},"effectiveDateTime":"2020-01-01"});
-        let group_for = |observation: &Value, metric: &str| {
-            let record = json!({"source_id":"lab","record_id":"row","payload":{"fhir":{"data_base64":STANDARD.encode(observation.to_string())}}});
-            groups(&[record]).remove(metric).unwrap()
-        };
-        let group = group_for(&observation, "wbc");
-        assert_eq!(group.records[0]["status"], "pending");
-        assert_eq!(group.records[0]["original"], observation);
-        assert!(group.points.is_empty());
-        observation["code"]["text"] = json!("CBC W/ DIFF - WBC");
-        assert_eq!(group_for(&observation, "wbc").points.len(), 1);
-        observation["code"]["text"] = json!("White blood cell count");
-        assert_eq!(group_for(&observation, "wbc").points.len(), 1);
-        observation["code"] = json!({"text":"Ketone, Urine","coding":[{"system":"http://loinc.org","code":"2514-8"}]});
-        observation["valueQuantity"] = json!({"value":2,"unit":"mg/dL"});
-        let group = group_for(&observation, "urine_ketones");
-        assert_eq!(group.records[0]["status"], "final");
-        assert_eq!(group.records[0]["original"], observation);
-        assert_eq!(group.points.len(), 1);
-        assert_eq!(group.points[0]["unit"], "mg/dL");
-    }
-}

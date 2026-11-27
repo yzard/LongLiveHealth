@@ -77,3 +77,41 @@ async fn current_schema_is_compact_and_indexes_sync_queries() {
         0
     );
 }
+
+#[tokio::test]
+async fn unsupported_pairs_leave_closed_files_and_directory_inventory_unchanged() {
+    for (main, draft) in [(99, 1), (8, 99), (99, 0)] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut snapshots = Vec::new();
+        for (name, version) in [("database.sqlite", main), ("draft.sqlite", draft)] {
+            let path = directory.path().join(name);
+            if version == 0 {
+                continue;
+            }
+            let mut db = sqlx::SqliteConnection::connect_with(
+                &SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+            sqlx::query(&format!("PRAGMA user_version={version}"))
+                .execute(&mut db)
+                .await
+                .unwrap();
+            db.close().await.unwrap();
+            snapshots.push((path.clone(), std::fs::read(path).unwrap()));
+        }
+        assert!(matches!(
+            Database::open(directory.path()).await,
+            Err(longlivehealth::error::AppError::Conflict(_))
+        ));
+        assert_eq!(
+            std::fs::read_dir(directory.path()).unwrap().count(),
+            snapshots.len()
+        );
+        for (path, expected) in snapshots {
+            assert_eq!(std::fs::read(path).unwrap(), expected);
+        }
+    }
+}

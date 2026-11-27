@@ -67,14 +67,15 @@ function actionButton(text, work, className) {
 }
 async function post(path, body) {
   const signal = controller.signal;
+  const session = client.session;
   const result = await client.post(path, body, signal);
-  signal.throwIfAborted();
   if (path === 'wellness/preferences/get' || path === 'wellness/preferences/save') {
-    if (result.version >= sourcePreferences.version) {
+    if (client.session === session && result.version >= sourcePreferences.version) {
       sourcePreferences = result;
       for (const node of root.querySelectorAll('[data-source-key]')) node.textContent = sourceLabel(node.dataset.sourceKey);
     }
   }
+  signal.throwIfAborted();
   if (path === 'wellness/sources') sourceCatalog = result.catalog ?? [];
   return result;
 }
@@ -616,7 +617,7 @@ async function entriesView() {
     for (const [key, label, type] of fields) {
       const input = Array.isArray(type) ? select(type.map(choice => [choice, choice]), type[0])
         : el(['nutrients', 'prescriptions', 'sets', 'behaviors', 'measurements', 'times', 'lines', 'text'].includes(type) ? 'textarea' : 'input');
-      if (type.includes('number')) { input.type = 'number'; input.step = 'any'; input.min = '0'; }
+      if (typeof type === 'string' && type.includes('number')) { input.type = 'number'; input.step = 'any'; input.min = '0'; }
       if (typeof type === 'string' && type.includes('datetime')) input.type = 'datetime-local';
       if (type.startsWith?.('required')) input.required = true;
       if (type === 'nutrients') input.value = Object.entries(content[key] ?? {}).map(([key, value]) => `${key} = ${value}`).join('\n');
