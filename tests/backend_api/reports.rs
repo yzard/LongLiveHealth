@@ -1588,6 +1588,17 @@ async fn report_diagnostics_use_the_archived_prompt_and_preserve_the_original_re
         document["validation_issues"],
         json!([{"page":1,"item_index":1,"item_name":"Synthetic analyte","field":"collection_date","reason":"missing"}])
     );
+
+    // Stored diagnostics take precedence, including an explicitly empty list.
+    for diagnostics in [
+        json!([{"page":1,"item_index":2,"item_name":"Archived row","field":"value","reason":"missing"}]),
+        json!([]),
+    ] {
+        sqlx::query("UPDATE extraction_outputs SET response_body=json_set(response_body,'$.diagnostics',json(?)) WHERE report_id=? AND run_id='latest'")
+            .bind(diagnostics.to_string()).bind(&report).execute(&mut db).await.unwrap();
+        let document = state.database.report(&owner, &report).await.unwrap();
+        assert_eq!(document["validation_issues"], diagnostics);
+    }
 }
 
 #[tokio::test]

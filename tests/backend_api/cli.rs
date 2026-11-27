@@ -185,6 +185,7 @@ async fn ocr_extract_prints_one_record_per_page_with_the_rows_accepted_by_the_wo
         assert!(record["elapsed_ms"].is_u64());
         assert!(record["warnings"].is_array());
         assert_eq!(record["diagnostics"], json!([]));
+        assert_eq!(response["diagnostics"], record["diagnostics"]);
         assert!(record["candidates"][0].get("resolved_metric_id").is_some());
         assert_eq!(record["candidates"].as_array().unwrap().len(), 1);
         assert_eq!(

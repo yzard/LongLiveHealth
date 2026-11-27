@@ -501,6 +501,7 @@ struct StoredObservation {
 }
 #[derive(sqlx::FromRow)]
 struct ValidationEvidence {
+    diagnostics: Option<String>,
     prompt_version: Option<String>,
     page_number: i64,
     content: Option<String>,
@@ -1081,6 +1082,10 @@ impl Database {
             .run(move || {
                 let mut issues = Vec::new();
                 for evidence in evidence {
+                    if let Some(stored) = evidence.diagnostics {
+                        issues.extend(serde_json::from_str::<Vec<Value>>(&stored)?);
+                        continue;
+                    }
                     issues.extend(crate::ocr::page_validation_issues(
                         evidence.prompt_version.as_deref(),
                         evidence.content.as_deref().unwrap_or(""),

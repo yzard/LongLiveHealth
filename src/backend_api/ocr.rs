@@ -18,7 +18,6 @@ pub(crate) struct ExtractedPage {
     pub(crate) source_name: Option<String>,
     pub(crate) observations: Vec<ImportedBloodTestItem>,
     pub(crate) warnings: Vec<String>,
-    #[serde(skip)]
     pub(crate) diagnostics: Vec<Value>,
     #[serde(skip)]
     pub(crate) page_date: Option<String>,
