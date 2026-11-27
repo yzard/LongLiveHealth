@@ -71,13 +71,17 @@ pub struct ProviderConfig {
 
 impl Config {
     pub fn load(data_dir: &Path) -> Result<Self, AppError> {
+        Self::load_path(data_dir, &data_dir.join("config.toml"))
+    }
+
+    pub(crate) fn load_path(data_dir: &Path, path: &Path) -> Result<Self, AppError> {
         if !data_dir.is_absolute() {
             return Err(AppError::Invalid(
                 "--data-dir must be an absolute directory",
             ));
         }
         let directory = data_dir.canonicalize()?;
-        let content = std::fs::read_to_string(directory.join("config.toml"))?;
+        let content = std::fs::read_to_string(path)?;
         let mut configuration: Self = toml::from_str(&content).map_err(|_| {
             AppError::Invalid("Invalid TOML configuration; check schema and field types")
         })?;

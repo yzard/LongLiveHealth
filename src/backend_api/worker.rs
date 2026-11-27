@@ -548,6 +548,7 @@ pub(crate) struct AcceptedRows {
     pub candidates: Vec<ImportedBloodTestItem>,
     pub status: &'static str,
     pub failed: bool,
+    pub diagnostics: Vec<serde_json::Value>,
 }
 
 fn accept_rows(
@@ -558,7 +559,7 @@ fn accept_rows(
     dates: &crate::ocr::PageDates,
 ) -> Result<AcceptedRows, AppError> {
     let mut valid = Vec::new();
-    let diagnostics =
+    let mut diagnostics =
         crate::ocr::validation_issues(&page_output.content, page, dates.collection.is_some());
     let incomplete = !diagnostics.is_empty();
     let mut page_failed = evidence.error_code.is_some() || incomplete;
@@ -587,7 +588,10 @@ fn accept_rows(
         // Model-supplied IDs are not trusted. The shared deterministic catalog
         // derives resolved_metric_id while retaining the printed payload.
         observation.metric_id = None;
-        if observation.validate(pages).is_err() {
+        if let Err(error) = observation.validate(pages) {
+            diagnostics.push(
+                serde_json::json!({"page":page,"item_index":index+1,"reason":error.to_string()}),
+            );
             page_failed = true;
             failed = true;
             continue;
@@ -599,6 +603,7 @@ fn accept_rows(
     }
     Ok(AcceptedRows {
         candidates: valid,
+        diagnostics,
         status: if page_failed {
             "needs_review"
         } else {

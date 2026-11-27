@@ -86,3 +86,116 @@ fn loinc_archive_is_read_without_opening_a_database() {
             .contains("Cannot open the official LOINC release ZIP")
     );
 }
+
+#[tokio::test]
+async fn ocr_extract_checks_paths_and_scores_the_rows_accepted_by_the_worker() {
+    use longlivehealth::cli::run;
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let copies = Arc::new(Mutex::new(Vec::new()));
+    let received = copies.clone();
+    let router=axum::Router::new().route("/v1/chat/completions",axum::routing::post(move |axum::Json(req):axum::Json<Value>|{
+        let received=received.clone();
+        async move {
+            let evidence:Value=serde_json::from_str(req["messages"][1]["content"][0]["text"].as_str().unwrap()).unwrap();
+            let page=evidence["page"].as_i64().unwrap();
+            assert!(req["messages"][0]["content"].as_str().unwrap().contains("laboratory-page-v23"));
+            assert_eq!(evidence["report_collection_date"]["date"].as_str(),(page>1).then_some("2024-05-06"));
+            received.lock().unwrap().push(page);
+            let mut row=super::ocr::v23_row();
+            row["source"]["page"]=json!(page);
+            let mut admin=row.clone();admin["raw_name"]=json!("Patient Name");
+            let mut reply=super::ocr::v23_page(json!([row,admin]));
+            reply["page"]=json!(page);
+            if page==1 || page==3 {
+                let date=if page==1 {"2024-05-06"} else {"2024-05-07"};
+                reply["document_dates"]=json!([{"kind":"collection","date":date,"printed":date,"quote":format!("Collected {date}")}]);
+            }
+            let mut body=super::ocr::model_reply(&reply);
+            body["model"]=json!("synthetic-provider");
+            body["usage"]=json!({"completion_tokens":37});
+            axum::Json(body)
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = path.join("evaluation.toml");
+    std::fs::write(
+        &config,
+        crate::configured_template().replace(
+            "http://192.168.1.20:8080/v1",
+            &format!("http://{}/v1", listener.local_addr().unwrap()),
+        ),
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let input = path.join("synthetic.pdf");
+    std::fs::write(
+        &input,
+        super::documents::text_pdf(&[
+            &["Collected 2024-05-06"],
+            &["Results"],
+            &["Collected 2024-05-07"],
+        ]),
+    )
+    .unwrap();
+    let args = |out: &std::path::Path, version: &str, selection: &str| {
+        Cli::try_parse_from([
+            "llh",
+            "--data-dir",
+            path.to_str().unwrap(),
+            "ocr-extract",
+            "--config",
+            config.to_str().unwrap(),
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            out.to_str().unwrap(),
+            "--prompt-version",
+            version,
+            "--pages",
+            selection,
+        ])
+    };
+    let out = path.join("results");
+    assert!(args(&out, "v21", "1").is_err());
+    assert!(args(&out, "v22", "3-1").is_err());
+    assert!(run(args(&out, "v22", "4").unwrap()).await.is_err());
+    assert!(
+        run(args(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), "v23", "1").unwrap())
+            .await
+            .is_err()
+    );
+    run(args(&out, "v23", "1-3").unwrap()).await.unwrap();
+    assert_eq!(*copies.lock().unwrap(), vec![1, 2, 3]);
+    let run_path = out.join("v23/synthetic/run-1");
+    for page in 1..=3 {
+        let read = |suffix: &str| -> Value {
+            serde_json::from_slice(
+                &std::fs::read(run_path.join(format!("page-{page}{suffix}.json"))).unwrap(),
+            )
+            .unwrap()
+        };
+        let record = read("");
+        assert_eq!(record["model"], "synthetic-provider");
+        assert_eq!(read(".raw")["usage"], record["usage"]);
+        assert_eq!(record["candidates"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            record["candidates"][0]["sampled_at"].as_str(),
+            (page != 3).then_some("2024-05-06")
+        );
+        assert_eq!(
+            record["status"],
+            if page == 3 {
+                "needs_review"
+            } else {
+                "extracted"
+            }
+        );
+        assert_eq!(record["finish_reason"], "stop");
+    }
+    server.abort();
+}

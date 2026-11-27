@@ -1,3 +1,4 @@
+mod ocr_extract;
 use crate::{
     authentication::{hash_password, normalize_username, now},
     config::{Config, TEMPLATE},
@@ -22,6 +23,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     InitConfig,
+    OcrExtract(ocr_extract::Arguments),
     Serve,
     CreateUser {
         #[arg(long)]
@@ -122,6 +124,9 @@ pub async fn run(cli: Cli) -> Result<(), AppError> {
         let (version, terms, mappings) = crate::loinc::check_archive()?;
         println!("LOINC {version}: {terms} terms, {mappings} MapTo rows");
         return Ok(());
+    }
+    if let Command::OcrExtract(args) = cli.command {
+        return ocr_extract::run(&cli.data_dir, args).await;
     }
     let config = Config::load(&cli.data_dir)?;
     if matches!(cli.command, Command::CheckConfig) {
