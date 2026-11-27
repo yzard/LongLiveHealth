@@ -1,4 +1,5 @@
 mod ocr_extract;
+mod reconcile;
 use crate::{
     authentication::{hash_password, normalize_username, now},
     config::{Config, TEMPLATE},
@@ -24,6 +25,7 @@ pub struct Cli {
 pub enum Command {
     InitConfig,
     OcrExtract(ocr_extract::Arguments),
+    ReconcileReport(reconcile::Arguments),
     Serve,
     CreateUser {
         #[arg(long)]
@@ -127,6 +129,9 @@ pub async fn run(cli: Cli) -> Result<(), AppError> {
     }
     if let Command::OcrExtract(args) = cli.command {
         return ocr_extract::run(&cli.data_dir, args).await;
+    }
+    if let Command::ReconcileReport(args) = cli.command {
+        return reconcile::run(&cli.data_dir, args).await;
     }
     let config = Config::load(&cli.data_dir)?;
     if matches!(cli.command, Command::CheckConfig) {

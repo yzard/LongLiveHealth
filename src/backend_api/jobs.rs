@@ -35,15 +35,25 @@ impl ClaimedJob {
 }
 
 impl Database {
-    pub async fn retry_job(&self, user_id: &str, job_id: &str) -> Result<Job, AppError> {
+    pub async fn retry_job(
+        &self,
+        user_id: &str,
+        job_id: &str,
+        expected_report_revision: Option<i64>,
+    ) -> Result<Job, AppError> {
         self.job(user_id, job_id).await?;
         let updated = sqlx::query(queries::RETRY_JOB)
             .bind(user_id)
             .bind(job_id)
+            .bind(expected_report_revision)
             .execute(&self.pool)
             .await?;
         if updated.rows_affected() != 1 {
-            return Err(AppError::Conflict("Only failed jobs can be retried"));
+            return Err(AppError::Conflict(if expected_report_revision.is_some() {
+                "Report or failed job changed before retry"
+            } else {
+                "Only failed jobs can be retried"
+            }));
         }
         self.job(user_id, job_id).await
     }

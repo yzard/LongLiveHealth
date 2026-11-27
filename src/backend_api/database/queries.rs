@@ -324,6 +324,18 @@ pub const DELETE_REPORT_EXTRACTION_OUTPUTS: &str =
 pub const DELETE_REPORT_EXTRACTION_INPUTS: &str =
     "DELETE FROM extraction_inputs WHERE user_id = ? AND report_id = ?";
 pub const RESCAN_SOURCE: &str = "SELECT json_extract(context_json, '$.source_name') FROM reports WHERE user_id = ? AND report_id = ?";
+pub const REPORT_RECONCILE_STATE: &str = r#"
+SELECT EXISTS (
+           SELECT 1
+             FROM draft.observations d
+             JOIN review_observations o ON o.observation_id = d.observation_id
+                                      AND o.current_revision = d.current_revision
+            WHERE d.user_id = ?1 AND d.report_id = ?2 AND o.status = 'pending'
+              AND (d.candidate_key IS NULL OR d.ocr_revision != d.current_revision)
+       ) AS edited
+     , (SELECT j.job_id FROM jobs j JOIN report_rescan_jobs r ON r.job_id = j.job_id
+         WHERE j.user_id = ?1 AND j.file_id = ?2) AS rescan_job_id
+"#;
 pub const RESCAN_OVERLAPS: &str = r#"
 SELECT o.payload_json, json_extract(r.context_json, '$.source_name') AS source_name,
        (SELECT json_extract(input_json, '$.report_collection_date.date')
@@ -570,6 +582,10 @@ UPDATE jobs
  WHERE user_id = ?
    AND job_id = ?
    AND status = 'failed'
+   AND (?3 IS NULL OR EXISTS (
+       SELECT 1 FROM reports r WHERE r.user_id = jobs.user_id
+          AND r.file_id = jobs.file_id AND r.revision = ?3
+   ))
 "#;
 
 pub const EXHAUST_JOBS: &str = r#"

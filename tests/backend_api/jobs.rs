@@ -24,7 +24,7 @@ async fn jobs_are_queued_on_upload_and_isolated_without_retrying_queued_work() {
     assert!(
         state
             .database
-            .retry_job(&alice.user_id, job_id)
+            .retry_job(&alice.user_id, job_id, None)
             .await
             .is_err()
     );
@@ -94,7 +94,7 @@ async fn expired_lease_cannot_overwrite_new_worker_and_attempts_are_bounded() {
     );
     state
         .database
-        .retry_job(&user.user_id, job_id)
+        .retry_job(&user.user_id, job_id, None)
         .await
         .unwrap();
     let third = state.database.claim_job(126, 10, 2).await.unwrap().unwrap();

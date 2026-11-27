@@ -676,7 +676,7 @@ async fn retry_job(
     Ok(Json(
         state
             .database
-            .retry_job(&current.user.user_id, &request.job_id)
+            .retry_job(&current.user.user_id, &request.job_id, None)
             .await?,
     ))
 }

@@ -1137,7 +1137,7 @@ async fn required_ocr_outage_fails_retryably_without_losing_the_original() {
     assert_eq!(
         state
             .database
-            .retry_job(&user.user_id, &job.job_id)
+            .retry_job(&user.user_id, &job.job_id, None)
             .await
             .unwrap()
             .status,

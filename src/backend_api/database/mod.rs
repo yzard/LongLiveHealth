@@ -110,32 +110,8 @@ impl Database {
             tokio::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).await?;
         }
         drafts::initialize(&draft_path).await?;
-        let draft_path = draft_path.to_string_lossy().into_owned();
-        let options = SqliteConnectOptions::new()
-            .filename(main_path)
-            .create_if_missing(true)
-            .foreign_keys(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Full)
-            .busy_timeout(Duration::from_secs(5));
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .after_connect(move |connection, _| {
-                let path = draft_path.clone();
-                Box::pin(async move {
-                    sqlx::query(queries::ATTACH_DRAFTS)
-                        .bind(path)
-                        .execute(&mut *connection)
-                        .await?;
-                    sqlx::query(queries::REVIEW_OBSERVATIONS_VIEW)
-                        .execute(&mut *connection)
-                        .await?;
-                    Ok(())
-                })
-            })
-            .connect_with(options)
-            .await?;
-        let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+        let database = Self::connect(directory, true).await?;
+        let mut transaction = database.pool.begin_with("BEGIN IMMEDIATE").await?;
         let version: i64 = sqlx::query_scalar(queries::SCHEMA_VERSION)
             .fetch_one(&mut *transaction)
             .await?;
@@ -177,15 +153,55 @@ impl Database {
         for folder in ["tmp", "raw"] {
             tokio::fs::create_dir_all(directory.join(folder)).await?;
         }
-        let database = Self {
+        database.reconcile_report_drafts().await?;
+        crate::lab_metric_metadata::register_existing_report_aliases(&database).await?;
+        Ok(database)
+    }
+
+    // Operator reads must not run startup migrations, alias registration or draft cleanup.
+    pub(crate) async fn open_existing(directory: &Path) -> Result<Self, AppError> {
+        if stored_version(&directory.join("database.sqlite")).await? != 9
+            || stored_version(&directory.join("draft.sqlite")).await? != 3
+        {
+            return Err(AppError::Invalid("Expected an initialized report database"));
+        }
+        Self::connect(directory, false).await
+    }
+
+    async fn connect(directory: &Path, create: bool) -> Result<Self, AppError> {
+        let main_path = directory.join("database.sqlite");
+        let draft_path = directory.join("draft.sqlite");
+        let draft_path = draft_path.to_string_lossy().into_owned();
+        let options = SqliteConnectOptions::new()
+            .filename(main_path)
+            .create_if_missing(create)
+            .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Full)
+            .busy_timeout(Duration::from_secs(5));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .after_connect(move |connection, _| {
+                let path = draft_path.clone();
+                Box::pin(async move {
+                    sqlx::query(queries::ATTACH_DRAFTS)
+                        .bind(path)
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query(queries::REVIEW_OBSERVATIONS_VIEW)
+                        .execute(&mut *connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options)
+            .await?;
+        Ok(Self {
             pool,
             data_dir: directory.to_owned(),
             cpu: crate::execution::CpuExecutor::new(2)?,
             temporary_files: crate::temporary::TemporaryFiles::new(directory.join("tmp")),
-        };
-        database.reconcile_report_drafts().await?;
-        crate::lab_metric_metadata::register_existing_report_aliases(&database).await?;
-        Ok(database)
+        })
     }
 
     pub async fn close(&self) {
