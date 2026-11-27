@@ -1,4 +1,5 @@
-use crate::ocr::ExtractedPage;
+use crate::documents::PageEvidence;
+use crate::ocr::ExtractionResponse;
 use crate::{
     app::AppState,
     authentication::{digest, now},
@@ -8,6 +9,7 @@ use crate::{
     provider,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
@@ -200,46 +202,7 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         };
         evidence.report_collection_date = report_collection_date.clone();
         save_input(state, job, &run_id, page, &evidence).await?;
-        let image = if file.content_type == "application/pdf" {
-            let prefix = scratch.path().join(format!("page-{page}"));
-            let mut command = tokio::process::Command::new("pdftoppm");
-            command
-                .args([
-                    "-f",
-                    &page.to_string(),
-                    "-l",
-                    &page.to_string(),
-                    "-singlefile",
-                    "-scale-to",
-                    "2400",
-                    "-png",
-                ])
-                .arg(&source)
-                .arg(&prefix)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true);
-            let status = tokio::time::timeout(Duration::from_secs(60), command.status())
-                .await
-                .map_err(|_| AppError::Invalid("PDF rendering timed out"))??;
-            if !status.success() {
-                return Err(AppError::Invalid("PDF rendering failed"));
-            }
-            prefix.with_extension("png")
-        } else {
-            source.clone()
-        };
-        const MAX_PAGE_BYTES: u64 = 40 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        tokio::fs::File::open(image)
-            .await?
-            .take(MAX_PAGE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .await?;
-        if bytes.len() as u64 > MAX_PAGE_BYTES {
-            return Err(AppError::TooLarge);
-        }
+        let bytes = render_page(&source, scratch.path(), page, pdf).await?;
         let page_output = extract_page(
             state,
             job,
@@ -252,60 +215,15 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         .await;
         let mut identity = (None, None);
         let (candidates, content, model, status) = match page_output {
-            Ok((page_output, content, model)) => {
-                identity = (page_output.report_title, page_output.source_name);
-                let mut valid = Vec::new();
-                let incomplete = !crate::ocr::validation_issues(
-                    &content,
-                    page,
-                    report_collection_date.is_some(),
-                )
-                .is_empty();
-                let mut page_failed = evidence.error_code.is_some() || incomplete;
-                failed |= incomplete;
-                if page_output.observations.len() > 2000 {
-                    return Err(AppError::TooLarge);
-                }
-                for mut observation in page_output.observations {
-                    if crate::laboratory::is_administrative_name(&observation.raw_name) {
-                        continue;
-                    }
-                    observation.source.page = page;
-                    page_failed |= observation
-                        .ocr_mapping_note
-                        .as_ref()
-                        .is_some_and(|note| !note.trim().is_empty());
-                    if observation
-                        .sampled_at
-                        .as_ref()
-                        .is_none_or(|date| date.trim().is_empty())
-                        && let Some(collection) = &report_collection_date
-                    {
-                        observation.sampled_at = Some(collection.date.clone());
-                    }
-                    // Model-supplied IDs are not trusted. The shared deterministic catalog
-                    // derives resolved_metric_id while retaining the printed payload.
-                    observation.metric_id = None;
-                    if observation.validate(file.page_count).is_err() {
-                        page_failed = true;
-                        failed = true;
-                        continue;
-                    }
-                    valid.push(observation);
-                }
-                if !page_output.warnings.is_empty() {
-                    page_failed = true;
-                }
-                // Review warnings are evidence, not an execution failure. Candidates remain pending.
+            Ok(mut output) => {
+                let accepted = accept_rows(&mut output, page, file.page_count, &evidence)?;
+                failed |= accepted.failed;
+                identity = (output.report_title, output.source_name);
                 (
-                    valid,
-                    content,
-                    model,
-                    if page_failed {
-                        "needs_review"
-                    } else {
-                        "extracted"
-                    },
+                    accepted.candidates,
+                    output.content,
+                    output.model,
+                    accepted.status,
                 )
             }
             Err(_) => {
@@ -529,6 +447,120 @@ async fn reconcile_page(
     Ok(())
 }
 
+pub(crate) async fn render_page(
+    source: &Path,
+    scratch: &Path,
+    page: i64,
+    pdf: bool,
+) -> Result<Vec<u8>, AppError> {
+    let image = if pdf {
+        let prefix = scratch.join(format!("page-{page}"));
+        let mut command = tokio::process::Command::new("pdftoppm");
+        command
+            .args([
+                "-f",
+                &page.to_string(),
+                "-l",
+                &page.to_string(),
+                "-singlefile",
+                "-scale-to",
+                "2400",
+                "-png",
+            ])
+            .arg(source)
+            .arg(&prefix)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let status = tokio::time::timeout(Duration::from_secs(60), command.status())
+            .await
+            .map_err(|_| AppError::Invalid("PDF rendering timed out"))??;
+        if !status.success() {
+            return Err(AppError::Invalid("PDF rendering failed"));
+        }
+        prefix.with_extension("png")
+    } else {
+        source.to_owned()
+    };
+    const MAX_PAGE_BYTES: u64 = 40 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(image)
+        .await?
+        .take(MAX_PAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > MAX_PAGE_BYTES {
+        return Err(AppError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+pub(crate) struct AcceptedRows {
+    pub candidates: Vec<ImportedBloodTestItem>,
+    pub status: &'static str,
+    pub failed: bool,
+}
+
+pub(crate) fn accept_rows(
+    page_output: &mut ExtractionResponse,
+    page: i64,
+    pages: i64,
+    evidence: &PageEvidence,
+) -> Result<AcceptedRows, AppError> {
+    let mut valid = Vec::new();
+    let diagnostics = crate::ocr::validation_issues(
+        &page_output.content,
+        page,
+        evidence.report_collection_date.is_some(),
+    );
+    let incomplete = !diagnostics.is_empty();
+    let mut page_failed = evidence.error_code.is_some() || incomplete;
+    let mut failed = incomplete;
+    if page_output.observations.len() > 2000 {
+        return Err(AppError::TooLarge);
+    }
+    for mut observation in page_output.observations.drain(..) {
+        if crate::laboratory::is_administrative_name(&observation.raw_name) {
+            continue;
+        }
+        observation.source.page = page;
+        page_failed |= observation
+            .ocr_mapping_note
+            .as_ref()
+            .is_some_and(|note| !note.trim().is_empty());
+        if observation
+            .sampled_at
+            .as_ref()
+            .is_none_or(|date| date.trim().is_empty())
+            && let Some(collection) = &evidence.report_collection_date
+        {
+            observation.sampled_at = Some(collection.date.clone());
+        }
+        // Model-supplied IDs are not trusted. The shared deterministic catalog
+        // derives resolved_metric_id while retaining the printed payload.
+        observation.metric_id = None;
+        if observation.validate(pages).is_err() {
+            page_failed = true;
+            failed = true;
+            continue;
+        }
+        valid.push(observation);
+    }
+    if !page_output.warnings.is_empty() {
+        page_failed = true;
+    }
+    Ok(AcceptedRows {
+        candidates: valid,
+        status: if page_failed {
+            "needs_review"
+        } else {
+            "extracted"
+        },
+        failed,
+    })
+}
+
 async fn extract_page(
     state: &AppState,
     job: &ClaimedJob,
@@ -537,7 +569,7 @@ async fn extract_page(
     bytes: Vec<u8>,
     evidence: &crate::documents::PageEvidence,
     database_metrics: std::sync::Arc<crate::ocr::MetricCatalog>,
-) -> Result<(ExtractedPage, String, String), AppError> {
+) -> Result<ExtractionResponse, AppError> {
     let _permit = state
         .inference_slots
         .acquire()
@@ -583,17 +615,7 @@ async fn extract_page(
         })
         .await?;
     save_output(state, job, run_id, page, &model, content.as_deref(), &reply).await?;
-    let result = output?;
-    Ok((
-        ExtractedPage {
-            report_title: result.report_title,
-            source_name: result.source_name,
-            observations: result.observations,
-            warnings: result.warnings,
-        },
-        result.content,
-        result.model,
-    ))
+    output
 }
 
 async fn save_output(
