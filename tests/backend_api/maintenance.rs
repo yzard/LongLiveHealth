@@ -381,3 +381,82 @@ async fn additional_sources(state: &longlivehealth::app::AppState, user: &str) {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn export_and_restore_skip_missing_and_changed_processing_copies() {
+    let (_directory, state) = fixture().await;
+    let user = add_user(&state, "alice").await;
+    let root = &state.config.data_dir;
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        root.join("database.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    let mut skipped = Vec::new();
+    let mut originals = Vec::new();
+    for missing in [true, false] {
+        let id = archive(&state, "alice").await;
+        let file = state.database.file(&user.user_id, &id).await.unwrap();
+        originals.push((
+            file.relative_path.clone(),
+            std::fs::read(root.join(file.relative_path)).unwrap(),
+        ));
+        let relative = format!("derived/{}/{id}/input.jpg", user.user_id);
+        if !missing {
+            let path = root.join(&relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"changed").unwrap();
+        }
+        sqlx::query("UPDATE raw_files SET processing_path=?, processing_sha256=? WHERE file_id=?")
+            .bind(&relative)
+            .bind("0".repeat(64))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        skipped.push(relative);
+    }
+    let export = state.database.request_export(&user.user_id).await.unwrap();
+    longlivehealth::maintenance::export_next(&state)
+        .await
+        .unwrap();
+    let path = root.join(format!("exports/{}/{export}.zip", user.user_id));
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+    assert_eq!(manifest["skipped_processing"].as_array().unwrap().len(), 2);
+    for member in skipped {
+        assert!(
+            manifest["skipped_processing"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(member))
+        );
+        assert!(zip.by_name(&member).is_err());
+    }
+    let restored = root.join("restored");
+    let output = std::process::Command::new("python3")
+        .arg("../archive/restore_export.py")
+        .arg(path)
+        .arg("--destination")
+        .arg(&restored)
+        .args(["--username", "restored", "--max-bytes", "10485760"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let db = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        restored.join("database.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM raw_files WHERE processing_path IS NULL AND processing_sha256 IS NULL").fetch_one(&db).await.unwrap(), 2);
+    for (path, bytes) in originals {
+        assert_eq!(std::fs::read(restored.join(path)).unwrap(), bytes);
+    }
+}

@@ -194,6 +194,13 @@ def audit(path, max_bytes):
         files, reports, observations, revisions, health = set(), {}, {}, set(), {}
         raw_references, health_references = {}, []
         processing_members = set()
+        skipped = manifest.get('skipped_processing', [])
+        require(
+            isinstance(skipped, list) and all(isinstance(path, str) for path in skipped),
+            'Invalid skipped processing list',
+        )
+        skipped_paths = set(skipped)
+        require(len(skipped_paths) == len(skipped) and not skipped_paths & names, 'Invalid skipped processing member')
         for table in sorted(tables_present):
             count = 0
             columns = None
@@ -248,6 +255,9 @@ def audit(path, max_bytes):
                                 processing == f'derived/{user}/{key}/input.jpg' and len(processing.split('/')) == 4,
                                 'Invalid processing copy path',
                             )
+                            if processing in skipped_paths:
+                                skipped_paths.remove(processing)
+                                continue
                             require(
                                 processing in inventory
                                 and inventory[processing]['byte_count'] > 0
@@ -341,6 +351,7 @@ def audit(path, max_bytes):
             ),
             'Table counts differ from the manifest',
         )
+        require(not skipped_paths, 'Skipped processing path has no matching file')
         expected = expected_tables | {'manifest.json', 'observations.csv'} | raw_references.keys() | processing_members
         require(names == expected, 'Missing or undeclared archive members')
         for raw_path, (digest, size) in raw_references.items():

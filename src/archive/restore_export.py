@@ -56,6 +56,7 @@ def restore(archive_path, destination, username, max_bytes):
                     connection.execute(queries.DEFER_KEYS)
                     connection.execute(queries.CREATE_OWNER, (manifest['user_id'], username, created, revision))
                     limitations = []
+                    skipped = set(manifest.get('skipped_processing', []))
                     if manifest['version'] == 1:
                         limitations.append(
                             'Version 1 omits named report definitions and draft edit provenance. Ambiguous drafts require human review.'
@@ -96,9 +97,13 @@ def restore(archive_path, destination, username, max_bytes):
                                     row.setdefault('ocr_revision', 0)
                                     insert_fields = [*fields, 'ocr_revision']
                                     target = queries.insert('report_drafts', insert_fields)
-                            if table == 'raw_files' and manifest['version'] == 1 and row['processing_path']:
+                            if (
+                                table == 'raw_files'
+                                and row['processing_path']
+                                and (manifest['version'] == 1 or row['processing_path'] in skipped)
+                            ):
                                 limitations.append(
-                                    f"File {row['file_id']} retains its original. Version 1 omitted the JPEG needed for rescan."
+                                    f"File {row['file_id']} retains its original. The archive omits its processing JPEG."
                                 )
                                 row['processing_path'] = row['processing_sha256'] = None
                             connection.execute(target, [row[field] for field in insert_fields])

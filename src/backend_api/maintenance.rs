@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Column, Row, SqliteConnection, TypeInfo, ValueRef, sqlite::SqliteRow};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, Write},
+    io::{BufRead, Seek, Write},
     path::Path,
 };
 use tokio::io::AsyncWriteExt;
@@ -432,6 +432,8 @@ fn write_zip(directory: &Path, raw: &Path) -> Result<(), AppError> {
     }
     members.insert("observations.csv".into(), csv_member.finish());
     // Archive each category once, stopping at the snapshot's last committed frame.
+    let mut skipped_processing = Vec::new();
+    let mut original_digests = BTreeMap::new();
     let mut raw_members: std::collections::BTreeMap<String, Option<u64>> =
         std::collections::BTreeMap::new();
     for (table, path_key) in [
@@ -455,23 +457,43 @@ fn write_zip(directory: &Path, raw: &Path) -> Result<(), AppError> {
                 {
                     return Err(AppError::Internal);
                 }
-                archive
-                    .start_file(processing, options)
-                    .map_err(|_| AppError::Internal)?;
-                let mut member = DigestMember::new(&mut archive);
-                std::io::copy(&mut std::fs::File::open(raw.join(processing))?, &mut member)?;
-                let digest = member.finish();
-                if digest["sha256"] != row["processing_sha256"]
-                    || members.insert(processing.into(), digest).is_some()
-                {
-                    return Err(AppError::Conflict(
-                        "Processing copy differs from its stored digest",
-                    ));
+                let input = match std::fs::File::open(raw.join(processing)) {
+                    Ok(file) => Some(file),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error.into()),
+                };
+                let mut included = false;
+                if let Some(mut input) = input {
+                    // Spool one verified copy so the ZIP never includes unverified bytes.
+                    let mut copy = std::fs::File::options()
+                        .read(true)
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .open(directory.join("processing.tmp"))?;
+                    let mut member = DigestMember::new(&mut copy);
+                    std::io::copy(&mut input, &mut member)?;
+                    let digest = member.finish();
+                    if digest["sha256"] == row["processing_sha256"] {
+                        copy.rewind()?;
+                        archive
+                            .start_file(processing, options)
+                            .map_err(|_| AppError::Internal)?;
+                        std::io::copy(&mut copy, &mut archive)?;
+                        members.insert(processing.into(), digest);
+                        included = true;
+                    }
+                }
+                if !included {
+                    skipped_processing.push(processing.to_owned());
                 }
             }
             let path = row[path_key].as_str().ok_or(AppError::Internal)?;
             if !crate::raw::valid_relative_path(path) {
                 return Err(AppError::Internal);
+            }
+            if table == "raw_files" {
+                original_digests.insert(path.to_owned(), row["sha256"].clone());
             }
             let end = match (row["raw_offset"].as_u64(), row["raw_length"].as_u64()) {
                 (Some(offset), Some(length)) => Some(
@@ -509,12 +531,22 @@ fn write_zip(directory: &Path, raw: &Path) -> Result<(), AppError> {
         } else {
             std::io::copy(&mut std::io::BufReader::new(file), &mut member)?;
         }
-        if members.insert(path, member.finish()).is_some() {
+        let digest = member.finish();
+        if original_digests
+            .get(&path)
+            .is_some_and(|stored| *stored != digest["sha256"])
+        {
+            return Err(AppError::Conflict(
+                "Original differs from its stored digest",
+            ));
+        }
+        if members.insert(path, digest).is_some() {
             return Err(AppError::Internal);
         }
     }
     let mut manifest: Value =
         serde_json::from_reader(std::fs::File::open(directory.join("manifest.json"))?)?;
+    manifest["skipped_processing"] = json!(skipped_processing);
     manifest["members"] = Value::Object(members);
     manifest["integrity"] = json!({"algorithm":"sha256","scope":"all_members_except_manifest","authenticity":"unsigned"});
     archive
