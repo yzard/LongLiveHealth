@@ -175,32 +175,16 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
     let mut failed = false;
     let mut rescan_pages = Vec::new();
     let pdf = file.content_type == "application/pdf";
-    let mut first_evidence = if pdf {
-        Some(crate::documents::pdf_evidence(&state.database.cpu, &source, 1).await?)
-    } else {
-        None
-    };
-    let report_collection_date = match &first_evidence {
-        Some(evidence) => {
-            crate::documents::pdf_collection_date(
-                &state.database.cpu,
-                &source,
-                file.page_count,
-                evidence,
-            )
-            .await?
-        }
-        None => None,
-    };
+    let mut pages = ReportPages::open(
+        &state.database.cpu,
+        &source,
+        pdf,
+        file.page_count,
+        crate::ocr::PRODUCTION,
+    )
+    .await?;
     for page in 1..=file.page_count {
-        let mut evidence = match first_evidence.take() {
-            Some(evidence) => evidence,
-            None if pdf => {
-                crate::documents::pdf_evidence(&state.database.cpu, &source, page).await?
-            }
-            None => crate::documents::PageEvidence::image(),
-        };
-        evidence.report_collection_date = report_collection_date.clone();
+        let evidence = pages.evidence(&state.database.cpu, &source, page).await?;
         save_input(state, job, &run_id, page, &evidence).await?;
         let bytes = render_page(&source, scratch.path(), page, pdf).await?;
         let page_output = extract_page(
@@ -215,8 +199,9 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
         .await;
         let mut identity = (None, None);
         let (candidates, content, model, status) = match page_output {
-            Ok(mut output) => {
-                let accepted = accept_rows(&mut output, page, file.page_count, &evidence)?;
+            Ok((mut output, dates)) => {
+                let accepted =
+                    pages.accept(&mut output, page, file.page_count, &evidence, &dates)?;
                 failed |= accepted.failed;
                 identity = (output.report_title, output.source_name);
                 (
@@ -304,7 +289,8 @@ async fn extract(state: &AppState, job: &ClaimedJob) -> Result<(), AppError> {
                 &mut transaction,
                 job,
                 source,
-                report_collection_date
+                pages
+                    .collection
                     .as_ref()
                     .map(|collection| collection.date.as_str()),
                 &metadata,
@@ -447,6 +433,68 @@ async fn reconcile_page(
     Ok(())
 }
 
+pub(crate) struct ReportPages {
+    pdf: bool,
+    first: Option<PageEvidence>,
+    collection: Option<crate::documents::ReportCollectionDate>,
+}
+
+impl ReportPages {
+    pub(crate) async fn open(
+        cpu: &crate::execution::CpuExecutor,
+        source: &Path,
+        pdf: bool,
+        count: i64,
+        version: crate::ocr::PromptVersion,
+    ) -> Result<Self, AppError> {
+        let first = if pdf {
+            Some(crate::documents::pdf_evidence(cpu, source, 1).await?)
+        } else {
+            None
+        };
+        let collection = match (version, &first) {
+            (crate::ocr::PromptVersion::V22, Some(evidence)) => {
+                crate::documents::pdf_collection_date(cpu, source, count, evidence).await?
+            }
+            _ => None,
+        };
+        Ok(Self {
+            pdf,
+            first,
+            collection,
+        })
+    }
+
+    pub(crate) async fn evidence(
+        &mut self,
+        cpu: &crate::execution::CpuExecutor,
+        source: &Path,
+        page: i64,
+    ) -> Result<PageEvidence, AppError> {
+        let mut evidence = match self.first.take() {
+            Some(first) if page == 1 => first,
+            _ if self.pdf => crate::documents::pdf_evidence(cpu, source, page).await?,
+            _ => PageEvidence::image(),
+        };
+        evidence.report_collection_date = self.collection.clone();
+        Ok(evidence)
+    }
+
+    pub(crate) fn accept(
+        &mut self,
+        output: &mut ExtractionResponse,
+        page: i64,
+        count: i64,
+        evidence: &PageEvidence,
+        dates: &crate::ocr::PageDates,
+    ) -> Result<AcceptedRows, AppError> {
+        if page == 1 {
+            self.collection.clone_from(&dates.collection);
+        }
+        accept_rows(output, page, count, evidence, dates)
+    }
+}
+
 pub(crate) async fn render_page(
     source: &Path,
     scratch: &Path,
@@ -502,25 +550,23 @@ pub(crate) struct AcceptedRows {
     pub failed: bool,
 }
 
-pub(crate) fn accept_rows(
+fn accept_rows(
     page_output: &mut ExtractionResponse,
     page: i64,
     pages: i64,
     evidence: &PageEvidence,
+    dates: &crate::ocr::PageDates,
 ) -> Result<AcceptedRows, AppError> {
     let mut valid = Vec::new();
-    let diagnostics = crate::ocr::validation_issues(
-        &page_output.content,
-        page,
-        evidence.report_collection_date.is_some(),
-    );
+    let diagnostics =
+        crate::ocr::validation_issues(&page_output.content, page, dates.collection.is_some());
     let incomplete = !diagnostics.is_empty();
     let mut page_failed = evidence.error_code.is_some() || incomplete;
     let mut failed = incomplete;
     if page_output.observations.len() > 2000 {
         return Err(AppError::TooLarge);
     }
-    for mut observation in page_output.observations.drain(..) {
+    for (index, mut observation) in page_output.observations.drain(..).enumerate() {
         if crate::laboratory::is_administrative_name(&observation.raw_name) {
             continue;
         }
@@ -533,7 +579,8 @@ pub(crate) fn accept_rows(
             .sampled_at
             .as_ref()
             .is_none_or(|date| date.trim().is_empty())
-            && let Some(collection) = &evidence.report_collection_date
+            && !dates.blocked_fill.contains(&index)
+            && let Some(collection) = &dates.collection
         {
             observation.sampled_at = Some(collection.date.clone());
         }
@@ -569,13 +616,13 @@ async fn extract_page(
     bytes: Vec<u8>,
     evidence: &crate::documents::PageEvidence,
     database_metrics: std::sync::Arc<crate::ocr::MetricCatalog>,
-) -> Result<ExtractionResponse, AppError> {
+) -> Result<(ExtractionResponse, crate::ocr::PageDates), AppError> {
     let _permit = state
         .inference_slots
         .acquire()
         .await
         .map_err(|_| AppError::Internal)?;
-    let reply = crate::ocr::extract(
+    let decoded = crate::ocr::extract(
         &state.database.cpu,
         &state.config,
         page,
@@ -585,6 +632,7 @@ async fn extract_page(
         crate::ocr::PRODUCTION,
     )
     .await?;
+    let reply = decoded.reply;
     let body = reply.response_body.clone();
     let status_code = reply.status_code;
     let (model, content, output) = state
@@ -616,7 +664,7 @@ async fn extract_page(
         })
         .await?;
     save_output(state, job, run_id, page, &model, content.as_deref(), &reply).await?;
-    output
+    Ok((output?, decoded.dates))
 }
 
 async fn save_output(
@@ -691,3 +739,7 @@ async fn daily_view_loop(state: AppState) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/backend_api/worker_dates.rs"]
+mod date_tests;

@@ -7,16 +7,18 @@ fn wrap_v22(
     page: i64,
     metrics: &[longlivehealth::laboratory::LlhBloodTestItem],
 ) -> Result<Completion, longlivehealth::error::AppError> {
-    ocr::PromptVersion::V22.decode(
-        reply,
-        model,
-        page,
-        &ocr::MetricCatalog {
-            metrics: metrics.to_vec(),
-            ..Default::default()
-        },
-        None,
-    )
+    ocr::PromptVersion::V22
+        .decode(
+            reply,
+            model,
+            page,
+            &ocr::MetricCatalog {
+                metrics: metrics.to_vec(),
+                ..Default::default()
+            },
+            &longlivehealth::documents::PageEvidence::image(),
+        )
+        .map(|decoded| decoded.reply)
 }
 
 #[test]
@@ -687,8 +689,15 @@ fn decode_v23(page: &Value, catalog: &ocr::MetricCatalog) -> (u16, Value) {
         response_body: model_reply(page).to_string(),
     };
     let reply = ocr::PromptVersion::V23
-        .decode(completion, "fixture", 1, catalog, None)
-        .unwrap();
+        .decode(
+            completion,
+            "fixture",
+            1,
+            catalog,
+            &longlivehealth::documents::PageEvidence::image(),
+        )
+        .unwrap()
+        .reply;
     (
         reply.status_code,
         serde_json::from_str(&reply.response_body).unwrap(),

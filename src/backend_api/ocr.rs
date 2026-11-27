@@ -225,6 +225,18 @@ pub(crate) async fn database_metrics(
     }))
 }
 
+pub struct DecodedCompletion {
+    pub reply: Completion,
+    pub(crate) dates: PageDates,
+}
+
+#[derive(Default)]
+pub(crate) struct PageDates {
+    pub collection: Option<crate::documents::ReportCollectionDate>,
+    // Indexes in the projected observations, after malformed rows were isolated.
+    pub blocked_fill: BTreeSet<usize>,
+}
+
 pub(crate) async fn extract(
     cpu: &crate::execution::CpuExecutor,
     config: &crate::config::Config,
@@ -233,12 +245,12 @@ pub(crate) async fn extract(
     evidence: &crate::documents::PageEvidence,
     catalog_metrics: Arc<MetricCatalog>,
     version: PromptVersion,
-) -> Result<Completion, AppError> {
+) -> Result<DecodedCompletion, AppError> {
     let budget = config.extraction.image_pixel_budget;
     let maximum_image_pixels = config.storage.maximum_image_pixels;
     let prompt_metrics = catalog_metrics.clone();
     let page_evidence = evidence.clone();
-    let text_layer = evidence.text_layer.clone();
+    let decode_evidence = evidence.clone();
     let messages = cpu
         .run_background(move || {
             version.prepare_messages(
@@ -259,7 +271,7 @@ pub(crate) async fn extract(
     let reply = crate::provider::complete_once(&provider, messages).await?;
     let model = provider.model.clone();
     cpu.run_background(move || {
-        version.decode(reply, &model, page, &catalog_metrics, text_layer.as_ref())
+        version.decode(reply, &model, page, &catalog_metrics, &decode_evidence)
     })
     .await
 }
@@ -382,18 +394,22 @@ impl PromptVersion {
         model: &str,
         page: i64,
         catalog: &MetricCatalog,
-        layer: Option<&crate::documents::TextLayer>,
-    ) -> Result<Completion, AppError> {
+        evidence: &crate::documents::PageEvidence,
+    ) -> Result<DecodedCompletion, AppError> {
         let catalog_metrics = &catalog.metrics;
         let parsed = serde_json::from_str::<serde_json::Value>(&reply.response_body).ok();
         let choice = parsed.as_ref().and_then(|v| v["choices"].get(0));
         let content = choice.and_then(|v| v["message"]["content"].as_str());
         let mut envelope = json!({"model":model,"engine":"strata","prompt_version":self.id(),"content":content,"raw_response_body":reply.response_body});
         let mut status = reply.status_code;
+        let mut dates = PageDates {
+            collection: evidence.report_collection_date.clone(),
+            ..Default::default()
+        };
         if (200..300).contains(&status) {
             let rows = content.and_then(|text| match self {
                 Self::V22 => ModelPage::parse(text),
-                Self::V23 => v23::decode(text, page, catalog, layer),
+                Self::V23 => v23::decode(text, page, catalog, evidence, &mut dates),
             });
             let valid = choice.is_some_and(|c| c["finish_reason"] == "stop")
                 && rows.as_ref().is_some_and(|p| {
@@ -433,9 +449,12 @@ impl PromptVersion {
         } else {
             envelope["error"] = json!({"code":"inference_service_failed"});
         }
-        Ok(Completion {
-            response_body: envelope.to_string(),
-            status_code: status,
+        Ok(DecodedCompletion {
+            reply: Completion {
+                response_body: envelope.to_string(),
+                status_code: status,
+            },
+            dates,
         })
     }
 }
@@ -508,6 +527,20 @@ fn validate_v22_hints(
             observation.ocr_normalization = Some(proposal);
         }
     }
+}
+
+pub(crate) fn page_validation_issues(
+    content: &str,
+    page: i64,
+    previous: Option<&crate::documents::ReportCollectionDate>,
+    text: Option<&str>,
+) -> Vec<Value> {
+    if content.contains(PromptVersion::V23.id())
+        && let Some(issues) = v23::validation_issues(content, page, previous, text)
+    {
+        return issues;
+    }
+    validation_issues(content, page, previous.is_some())
 }
 
 /// Validate the model's original rows, including rows rejected by typed decoding.

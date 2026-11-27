@@ -877,7 +877,8 @@ SELECT ?1, 'apple_health'
 
 pub const EXTRACTION_VALIDATION_CONTENT: &str = r#"
 SELECT o.page_number, o.content,
-       json_extract(i.input_json, '$.report_collection_date.date') IS NOT NULL AS has_report_collection_date
+       json_extract(i.input_json, '$.report_collection_date') AS collection_date,
+       CASE WHEN instr(o.content, 'laboratory-page-v23') > 0 THEN json_extract(i.input_json, '$.text_layer.text') END AS page_text
   FROM extraction_outputs o
   LEFT JOIN extraction_inputs i USING (user_id, report_id, run_id, page_number)
  WHERE o.user_id = ?1 AND o.report_id = ?2 AND o.run_id = (

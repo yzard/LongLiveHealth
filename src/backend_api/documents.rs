@@ -32,7 +32,7 @@ pub struct PageEvidence {
     pub report_collection_date: Option<ReportCollectionDate>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ReportCollectionDate {
     pub date: String,
     pub source_page: i64,

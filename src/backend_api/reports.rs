@@ -499,12 +499,20 @@ struct StoredObservation {
     payload_json: String,
     context_json: String,
 }
+#[derive(sqlx::FromRow)]
+struct ValidationEvidence {
+    page_number: i64,
+    content: Option<String>,
+    collection_date: Option<String>,
+    page_text: Option<String>,
+}
+
 struct ReportSnapshot {
     document: Value,
     observations: Vec<StoredObservation>,
     custom_metrics: Vec<LlhBloodTestItem>,
     metadata: Metadata,
-    evidence: Vec<(i64, Option<String>, bool)>,
+    evidence: Vec<ValidationEvidence>,
 }
 
 impl StoredObservation {
@@ -1029,20 +1037,11 @@ impl Database {
         let inputs = sqlx::query(queries::EXTRACTION_INPUTS).bind(user_id).bind(report_id).fetch_all(&mut *connection).await?
             .into_iter().map(|row| json!({"run_id":row.get::<String,_>("run_id"),"page":row.get::<i64,_>("page_number"),"created_at":row.get::<i64,_>("created_at"),"text_status":row.get::<Option<String>,_>("text_status"),"error_code":row.get::<Option<String>,_>("error_code")})).collect::<Vec<_>>();
         let duplicates = sqlx::query(queries::DUPLICATE_FILES).bind(user_id).bind(user_id).bind(report_id).bind(report_id).fetch_all(&mut *connection).await?.into_iter().map(|row|json!({"report_id":row.get::<String,_>("file_id"),"original_name":row.get::<String,_>("original_name"),"reason":"identical_file_bytes"})).collect::<Vec<_>>();
-        let evidence = sqlx::query(queries::EXTRACTION_VALIDATION_CONTENT)
+        let evidence = sqlx::query_as(queries::EXTRACTION_VALIDATION_CONTENT)
             .bind(user_id)
             .bind(report_id)
             .fetch_all(&mut *connection)
-            .await?
-            .into_iter()
-            .map(|row| {
-                (
-                    row.get::<i64, _>("page_number"),
-                    row.get::<Option<String>, _>("content"),
-                    row.get::<bool, _>("has_report_collection_date"),
-                )
-            })
-            .collect::<Vec<_>>();
+            .await?;
         Ok(ReportSnapshot {
             document: json!({"duplicate_candidates":duplicates,"report":report,"context":context,"relation":relation,"pages":pages,"extraction_outputs":outputs,"extraction_inputs":inputs}),
             observations,
@@ -1078,16 +1077,21 @@ impl Database {
         let validation_issues = self
             .cpu
             .run(move || {
-                Ok(evidence
-                    .into_iter()
-                    .flat_map(|(page, content, has_report_collection_date)| {
-                        crate::ocr::validation_issues(
-                            content.as_deref().unwrap_or(""),
-                            page,
-                            has_report_collection_date,
-                        )
-                    })
-                    .collect::<Vec<_>>())
+                let mut issues = Vec::new();
+                for evidence in evidence {
+                    let previous = evidence
+                        .collection_date
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()?;
+                    issues.extend(crate::ocr::page_validation_issues(
+                        evidence.content.as_deref().unwrap_or(""),
+                        evidence.page_number,
+                        previous.as_ref(),
+                        evidence.page_text.as_deref(),
+                    ));
+                }
+                Ok(issues)
             })
             .await?;
         document["validation_issues"] = json!(validation_issues);

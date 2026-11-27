@@ -255,7 +255,7 @@ impl Proposal {
 }
 
 impl Row {
-    fn date_supported(&self, dates: &[DocumentDate], layer: Option<&TextLayer>) -> bool {
+    fn date_supported(&self, dates: &[DocumentDate], layer: Option<&str>) -> bool {
         if self.date_origin == "none" {
             return self.sampled_at.is_none() && self.date_printed.is_none();
         }
@@ -277,7 +277,7 @@ impl Row {
                 d.kind == "collection" && d.date == *date && contains_quote(&d.printed, printed)
             })
         } else {
-            layer.is_some_and(|l| contains_quote(&l.text, printed))
+            layer.is_some_and(|l| contains_quote(l, printed))
         }
     }
 
@@ -313,7 +313,7 @@ impl Row {
         {
             return Err("invalid row fields");
         }
-        if !self.date_supported(dates, layer) {
+        if !self.date_supported(dates, layer.map(|l| l.text.as_str())) {
             self.sampled_at = None;
             warnings.push(format!(
                 "Row {index} collection date lacks valid printed evidence."
@@ -356,11 +356,53 @@ impl Row {
     }
 }
 
+impl Page {
+    fn collection_date(
+        &self,
+        previous: Option<&crate::documents::ReportCollectionDate>,
+        layer: Option<&str>,
+    ) -> Option<crate::documents::ReportCollectionDate> {
+        let mut collections = self
+            .document_dates
+            .iter()
+            .filter(|date| date.kind == "collection");
+        if self.page != 1 {
+            let previous = previous?;
+            return collections
+                .all(|date| date.date == previous.date)
+                .then(|| previous.clone());
+        }
+        let first = collections.next()?;
+        if collections.any(|other| other.date != first.date)
+            || self.observations.iter().any(|row| {
+                matches!(row["date_origin"].as_str(), Some("row" | "page_header"))
+                    && row["sampled_at"]
+                        .as_str()
+                        .is_some_and(|date| date != first.date)
+            })
+        {
+            return None;
+        }
+        let cited = self.document_dates.iter().find(|date| {
+            date.kind == "collection"
+                && layer
+                    .filter(|text| !text.trim().is_empty())
+                    .is_none_or(|text| contains_quote(text, &date.quote))
+        })?;
+        Some(crate::documents::ReportCollectionDate {
+            date: first.date.clone(),
+            source_page: 1,
+            source_quote: cited.quote.clone(),
+        })
+    }
+}
+
 pub(super) fn decode(
     text: &str,
     page: i64,
     catalog: &MetricCatalog,
-    layer: Option<&TextLayer>,
+    evidence: &crate::documents::PageEvidence,
+    dates: &mut super::PageDates,
 ) -> Option<ExtractedPage> {
     let mut data: Page = crate::provider::parse_json(text).ok()?;
     if data.page != page
@@ -374,8 +416,18 @@ pub(super) fn decode(
     {
         return None;
     }
+    dates.collection = data.collection_date(
+        evidence.report_collection_date.as_ref(),
+        evidence.text_layer.as_ref().map(|l| l.text.as_str()),
+    );
+    if page > 1 && evidence.report_collection_date.is_some() && dates.collection.is_none() {
+        data.warnings.push(
+            "The collection date on this page differs from the report collection date.".into(),
+        );
+    }
     let mut observations = Vec::new();
     for (index, value) in data.observations.into_iter().enumerate() {
+        let block_fill = page == 1 && value["date_origin"] != "none";
         let row = serde_json::from_value::<Row>(value)
             .map_err(|_| "invalid structure")
             .and_then(|row| {
@@ -383,13 +435,18 @@ pub(super) fn decode(
                     page,
                     catalog,
                     &data.document_dates,
-                    layer,
+                    evidence.text_layer.as_ref(),
                     &mut data.warnings,
                     index + 1,
                 )
             });
         match row {
-            Ok(item) => observations.push(item),
+            Ok(item) => {
+                if block_fill {
+                    dates.blocked_fill.insert(observations.len());
+                }
+                observations.push(item);
+            }
             Err(reason) => data
                 .warnings
                 .push(format!("Row {} could not be read: {reason}", index + 1)),
@@ -401,4 +458,39 @@ pub(super) fn decode(
         observations,
         warnings: data.warnings,
     })
+}
+
+pub(super) fn validation_issues(
+    content: &str,
+    page: i64,
+    previous: Option<&crate::documents::ReportCollectionDate>,
+    layer: Option<&str>,
+) -> Option<Vec<Value>> {
+    let data: Page = crate::provider::parse_json(content).ok()?;
+    if data.schema_version != super::PromptVersion::V23.id() || data.page != page {
+        return None;
+    }
+    let can_fill = data.document_dates.iter().all(DocumentDate::valid)
+        && data.collection_date(previous, layer).is_some();
+    let mut issues = super::validation_issues(content, page, can_fill);
+    for (index, value) in data.observations.into_iter().enumerate() {
+        let Ok(row) = serde_json::from_value::<Row>(value) else {
+            continue;
+        };
+        if laboratory::is_administrative_name(&row.raw_name) {
+            continue;
+        }
+        if row.date_supported(&data.document_dates, layer)
+            || (can_fill && (page != 1 || row.date_origin == "none"))
+        {
+            continue;
+        }
+        if !issues
+            .iter()
+            .any(|i| i["field"] == "collection_date" && i["item_index"] == index + 1)
+        {
+            issues.push(serde_json::json!({"page":page,"item_index":index+1,"item_name":row.raw_name,"field":"collection_date","reason":"missing"}));
+        }
+    }
+    Some(issues)
 }
