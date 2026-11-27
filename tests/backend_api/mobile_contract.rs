@@ -584,3 +584,36 @@ async fn reviewer_can_link_an_unaliased_printed_name() {
     assert_eq!(row["payload"]["raw_name"], payload["raw_name"]);
     assert_eq!(row["resolved_metric_id"], "ldl_cholesterol");
 }
+
+#[test]
+fn mixed_chart_keeps_same_week_lab_intervals_and_meter_days() {
+    use longlivehealth::reference_guides::{Profile, annotate};
+    let points = json!([
+        {"source_key":"lab","unit":"mg/dL","timestamp":100,"value":90,"report_id":"a","reference":{"lower":70,"unit":"mg/dL"}},
+        {"source_key":"lab","unit":"mg/dL","timestamp":200,"value":95,"report_id":"b","reference":{"lower":65,"unit":"mg/dL"}},
+        {"source_key":"lab","unit":"mg/dL","timestamp":300,"value":80},
+        {"source_key":"meter","timestamp":86500,"value":85}
+    ]);
+    let meter = json!({"source":"meter","unit":"mg/dL","start_at":86400,"last_at":86500,"count":2,"latest_value":85,"mean":84});
+    let mut chart = json!({"points":points,"chart_ranges":{"reference_days":[
+        {"source":"lab","unit":"mg/dL","start_at":0,"last_at":300,"count":3,"latest_value":80}, meter]}});
+    annotate(&mut chart, "glucose", &Profile::default());
+    let rows = chart["chart_ranges"]["reference_days"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for (at, lower, report) in [(100.0, 70.0, "a"), (200.0, 65.0, "b")] {
+        let row = rows.iter().find(|row| row["last_at"] == at).unwrap();
+        assert_eq!(row["count"], 1);
+        assert_eq!(row["reference_assessment"]["lower"], lower);
+        assert_eq!(
+            row["reference_assessment"]["reference_origin"]["report_id"],
+            report
+        );
+    }
+    let mixed = rows.iter().find(|row| row["last_at"] == 300.0).unwrap();
+    assert_eq!(mixed["count"], 1);
+    assert_eq!(mixed["mean"], 80.0);
+    let retained = rows.iter().find(|row| row["source"] == "meter").unwrap();
+    for (field, expected) in meter.as_object().unwrap() {
+        assert_eq!(&retained[field], expected);
+    }
+}

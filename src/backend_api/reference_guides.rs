@@ -3,7 +3,10 @@ use crate::{app::AppState, error::AppError};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 static CATALOG: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("reference_guides.json"))
@@ -331,9 +334,17 @@ pub(crate) fn clinical_assessment(point: &Value, value: f64, unit: &str) -> Opti
     Some(answer)
 }
 
+fn day_key(row: &Value) -> Option<(&str, &str, i64)> {
+    let start = row["start_at"]
+        .as_i64()
+        .or_else(|| Some((numeric(&row["last_at"])? as i64).div_euclid(86400) * 86400))?;
+    Some((row["source"].as_str()?, row["unit"].as_str()?, start))
+}
+
 pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
     let mut points = Vec::new();
     let mut days = Vec::new();
+    let mut other_samples = Vec::new();
     for point in result["points"].as_array().into_iter().flatten() {
         // Clinical history coalesces display duplicates, but each original owns its interval.
         let originals = point["original_records"]
@@ -346,6 +357,7 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
             }
             None => vec![&point["original"]],
         };
+        let before = days.len();
         for observation in observations {
             let index = points.len();
             points.push(json!({"source_key":point["source_key"], "source_name":point["source_name"],
@@ -365,6 +377,18 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
                 days.push((index, row));
             }
         }
+        if days.len() == before
+            && let (Some(source), Some(unit), Some(at), Some(value)) = (
+                point["source_key"]
+                    .as_str()
+                    .or_else(|| point["source_id"].as_str()),
+                point["unit"].as_str(),
+                numeric(&point["timestamp"]),
+                numeric(&point["value"]),
+            )
+        {
+            other_samples.push((source.to_owned(), unit.to_owned(), at, value));
+        }
     }
     let mut point_index: BTreeMap<(String, u64), Vec<&Value>> = BTreeMap::new();
     for point in &points {
@@ -379,16 +403,38 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
     }
     result["reference_guidance"] = guide(metric);
     if let Some(periods) = result["chart_ranges"].as_object_mut() {
-        let use_observations = !days.is_empty()
-            && periods
-                .get("reference_days")
-                .and_then(Value::as_array)
-                .is_some_and(|rows| !rows.is_empty());
-        if use_observations {
-            periods.insert(
-                "reference_days".into(),
-                Value::Array(days.iter_mut().map(|(_, row)| row.take()).collect()),
-            );
+        let mut observation_indices = Vec::new();
+        if !days.is_empty()
+            && let Some(rows) = periods
+                .get_mut("reference_days")
+                .and_then(Value::as_array_mut)
+            && !rows.is_empty()
+        {
+            let covered: BTreeSet<_> = days.iter().filter_map(|(_, row)| day_key(row)).collect();
+            // A meter and a clinical record can share the same source, unit and day.
+            // In that bucket keep the aggregate of only the remaining meter samples.
+            let mut remainder =
+                crate::chart::PeriodRanges::new("W", chrono_tz::UTC, (0, 0)).unwrap();
+            let mut seen = BTreeSet::new();
+            for (source, unit, at, value) in other_samples {
+                let start = (at.floor() as i64).div_euclid(86400) * 86400;
+                if covered.contains(&(source.as_str(), unit.as_str(), start))
+                    && seen.insert((source.clone(), unit.clone(), at.to_bits(), value.to_bits()))
+                {
+                    remainder.add(source, unit, at, value);
+                }
+            }
+            rows.retain(|row| {
+                day_key(row).is_none_or(|key| !covered.contains(&key))
+                    || row["latest_value"].is_null()
+            });
+            let mut retained = std::mem::take(rows);
+            for (index, row) in days {
+                observation_indices.push(index);
+                rows.push(row);
+            }
+            rows.append(&mut retained);
+            rows.append(remainder.finish()["W"].as_array_mut().unwrap());
         }
         for (period, rows) in periods.iter_mut() {
             for (index, row) in rows.as_array_mut().into_iter().flatten().enumerate() {
@@ -405,8 +451,10 @@ pub fn annotate(result: &mut Value, metric: &str, profile: &Profile) {
                     continue;
                 };
                 let at = timestamp.floor() as i64;
-                let matching: Vec<_> = if use_observations && period == "reference_days" {
-                    vec![&points[days[index].0]]
+                let matching: Vec<_> = if period == "reference_days"
+                    && let Some(point) = observation_indices.get(index)
+                {
+                    vec![&points[*point]]
                 } else {
                     point_index
                         .get(&(

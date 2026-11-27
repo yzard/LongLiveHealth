@@ -532,7 +532,7 @@ fn same_day_and_value_keep_each_reports_interval() {
         "source_key":"report:lab","report_id":id,"source_name":"Lab","timestamp":100,"value":4,
         "unit":"g/dL","reference":{"unit":"g/dL","lower":lower,"upper":4.5,"lower_inclusive":true,"upper_inclusive":true}
     })).collect();
-    let mut history = json!({"points":points,"chart_ranges":{"reference_days":[{}]}});
+    let mut history = json!({"points":points,"chart_ranges":{"reference_days":[{"source":"report:lab","unit":"g/dL","last_at":100,"latest_value":4}]}});
     reference_guides::annotate(&mut history, "albumin", &Profile::default());
     let days = history["chart_ranges"]["reference_days"]
         .as_array()
