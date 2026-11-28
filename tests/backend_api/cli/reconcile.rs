@@ -36,9 +36,10 @@ fn gold(row: &Value) -> Value {
         .collect();
     let typed: longlivehealth::reports::ImportedBloodTestItem =
         serde_json::from_value(payload.clone()).unwrap();
+    let stored = serde_json::to_string(&typed).unwrap();
     json!({"key":key(payload["raw_name"].as_str().unwrap()),"action":"submit_gold","class":"fixture",
         "fields":fields,"restore_payload":payload,"gold_observation_id":row["observation_id"],
-        "snapshot_payload_sha256":hex::encode(Sha256::digest(serde_json::to_vec(&typed).unwrap()))})
+        "snapshot_payload_json":stored,"snapshot_payload_sha256":hex::encode(Sha256::digest(stored.as_bytes()))})
 }
 
 fn decisions(path: &Path, reports: &[(&str, &[Value])]) {
@@ -59,14 +60,11 @@ async fn phase(path: &Path, id: &str, name: &str, restore_only: bool, success: b
     let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_longlivehealth"));
     cli.arg("--data-dir")
         .arg(path)
-        .args([
-            "reconcile-report",
-            "--username",
-            USER,
-            "--report-id",
-            id,
-            "--decisions",
-        ])
+        .args(["reconcile-report", "--username", USER]);
+    if !id.is_empty() {
+        cli.args(["--report-id", id]);
+    }
+    cli.arg("--decisions")
         .arg(path.join("decisions.json"))
         .args(["--phase", name]);
     if restore_only {
@@ -230,6 +228,8 @@ async fn rescan_overlays_and_restores_gold_and_stages_checks_and_reverts_new_row
     assert_eq!(rescan["job"]["status"], "succeeded");
     let before = state.database.report(&user, &report).await.unwrap();
     let plan = phase(path, &report, "plan", false, true).await;
+    assert_eq!(plan["rows"][0]["restore_exempt"], true);
+    assert_eq!(plan["rows"][1]["restore_exempt"], false);
     assert_eq!(
         plan["rows"][0]["differences"]["raw_result"],
         json!({"v23":"87.375","decided":"51.625"})
@@ -267,6 +267,8 @@ async fn rescan_overlays_and_restores_gold_and_stages_checks_and_reverts_new_row
     .await
     .unwrap();
     let applied = phase(path, &report, "apply", false, false).await;
+    assert_eq!(applied["gold_restored_without_reassociation"], 1);
+    assert_eq!(applied["warnings"].as_array().unwrap().len(), 1);
     assert_eq!(applied["rows"][2]["outcome"], "submitted", "{applied}");
     assert_eq!(applied["rows"][3]["outcome"], "expect_mismatch");
     assert_eq!(applied["rows"][4]["outcome"], "reverted_pending");
@@ -376,6 +378,10 @@ async fn preflight_guards_the_snapshot_and_failed_rescan_retry_and_restore() {
     .await;
     let good = gold(named(&document, "Restore fixture"));
     decisions(path, &[(&report, std::slice::from_ref(&good))]);
+    let active = phase(path, &report, "validate", false, false).await;
+    assert_eq!(active["reports"][0]["active_job"]["status"], "queued");
+    assert_eq!(active["reports"][0]["batch"], "skipped");
+    assert_eq!(active["totals"]["gold_rows_checked"], 0);
     assert!(
         phase(path, &report, "preflight", false, false).await["error"]
             .as_str()
@@ -384,8 +390,13 @@ async fn preflight_guards_the_snapshot_and_failed_rescan_retry_and_restore() {
     );
     finish(&state, false).await;
     let mut bad = good.clone();
-    bad["snapshot_payload_sha256"] = json!("0".repeat(64));
+    // A valid snapshot with different stored bytes must fail the database check.
+    let different_bytes = format!("{}\n", bad["snapshot_payload_json"].as_str().unwrap());
+    bad["snapshot_payload_sha256"] = json!(hex::encode(Sha256::digest(different_bytes.as_bytes())));
+    bad["snapshot_payload_json"] = json!(different_bytes);
     decisions(path, &[(&report, &[bad])]);
+    let changed = phase(path, &report, "validate", false, true).await;
+    assert_eq!(changed["reports"][0]["state"], "changed");
     assert!(
         phase(path, &report, "rescan", false, false).await["error"]
             .as_str()
@@ -577,4 +588,397 @@ async fn ambiguous_candidates_and_edited_ocr_drafts_refuse_without_writes() {
                 .contains("user edits")
         );
     }
+}
+
+const CODED_FIXTURE: &str = "Fixture strip alpha (53328-1)";
+
+fn legacy_payloads() -> [Value; 3] {
+    let coded = payload(CODED_FIXTURE, "13.875");
+    let mut count = payload("Fixture cell tally", "6.375");
+    count["metric_id"] = json!("rbc");
+    count["raw_unit"] = json!("/hpf");
+    count["source"]["quote"] = json!("Fixture cell tally 6.375 /hpf 2040-04-17");
+    [coded, count, payload("Fixture control", "18.125")]
+}
+
+async fn create_link(state: &AppState) -> String {
+    let id = archive(state, USER).await;
+    finish(state, false).await;
+    let mut original = payload("Fixture reference strip (53328-1)", "24.625");
+    original["metric_id"] = Value::Null;
+    original["unmapped_choice"] = json!({"kind":"new","definition":{
+        "name":"Fixture reference strip","standard_unit":"mg/dL","loinc_code":"53328-1"
+    }});
+    let token = crate::token(state, USER).await;
+    let (status, doc) = crate::request(
+        &longlivehealth::app::create_application(state.clone()),
+        "/api/v1/reports/submit",
+        Some(&token),
+        json!({"report_id":id, "expected_revision":1,
+        "observations":[{"status":"submitted", "payload":original}]}),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{doc}");
+    doc["created_metric"]["metric_id"].as_str().unwrap().into()
+}
+
+async fn legacy_report(
+    directory: &tempfile::TempDir,
+    state: &AppState,
+    user: &str,
+    payloads: &[Value],
+) -> (String, Vec<Value>) {
+    let report = archive(state, USER).await;
+    finish(state, false).await;
+    for payload in payloads {
+        crate::seed_legacy_submitted_observation(
+            directory,
+            user,
+            &report,
+            None,
+            &serde_json::from_value(payload.clone()).unwrap(),
+        )
+        .await;
+    }
+    let document = state.database.report(user, &report).await.unwrap();
+    let rows = payloads
+        .iter()
+        .map(|p| {
+            let name = p["raw_name"].as_str().unwrap();
+            let mut decision = gold(named(&document, name));
+            if let Some((label, code)) = name.strip_suffix(')').and_then(|n| n.rsplit_once(" (")) {
+                decision["key"] = key(label);
+                decision["key"]["loinc"] = json!(code);
+            }
+            decision
+        })
+        .collect();
+    (report, rows)
+}
+
+async fn fail_rescan(path: &Path, state: &AppState, user: &str, id: &str) {
+    let (summary, ()) = tokio::join!(phase(path, id, "rescan", false, false), async {
+        await_queued(state, user, id).await;
+        finish(state, true).await;
+    });
+    assert_eq!(summary["job"]["status"], "failed");
+}
+
+async fn links(path: &Path) -> Vec<(String, String, String)> {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(path.join("database.sqlite")),
+    )
+    .await
+    .unwrap();
+    let rows = sqlx::query_as("SELECT user_id, loinc_code, metric_id FROM lab_metric_loinc_links ORDER BY user_id, loinc_code")
+        .fetch_all(&pool).await.unwrap();
+    pool.close().await;
+    rows
+}
+
+#[tokio::test]
+async fn restore_keeps_legacy_rows_that_today_checks_reject() {
+    let (directory, state) = fixture().await;
+    let path = directory.path();
+    let user = add_user(&state, USER).await.user_id;
+    let custom = create_link(&state).await;
+    let initial_links = links(path).await;
+    assert!(initial_links.contains(&(user.clone(), "53328-1".into(), custom)));
+    let payloads = legacy_payloads();
+    let (id, rows) = legacy_report(&directory, &state, &user, &payloads).await;
+    decisions(path, &[(&id, &rows)]);
+    phase(path, &id, "preflight", false, true).await;
+    fail_rescan(path, &state, &user, &id).await;
+    let checked = phase(path, &id, "validate", false, true).await;
+    assert_eq!(checked["reports"][0]["state"], "restorable");
+    let applied = phase(path, &id, "apply", true, true).await;
+    assert_eq!(applied["gold_restored_without_reassociation"], 3);
+    assert_eq!(applied["loinc_links"], json!([]));
+    assert_eq!(links(path).await, initial_links);
+    let document = state.database.report(&user, &id).await.unwrap();
+    for row in rows {
+        let restored = named(&document, row["fields"]["raw_name"].as_str().unwrap());
+        assert_eq!(restored["status"], "submitted");
+        assert_eq!(restored["payload"], row["restore_payload"]);
+    }
+    assert_eq!(
+        phase(path, &id, "verify", false, true).await["submitted"],
+        3
+    );
+}
+
+#[tokio::test]
+async fn normal_submit_still_rejects_the_same_rows() {
+    use axum::http::StatusCode;
+    use longlivehealth::error::AppError;
+    let (_directory, state) = fixture().await;
+    let user = add_user(&state, USER).await.user_id;
+    create_link(&state).await;
+    let id = archive(&state, USER).await;
+    let token = crate::token(&state, USER).await;
+    let router = longlivehealth::app::create_application(state.clone());
+    let [coded, count, _] = legacy_payloads();
+    for (payload, message) in [(coded, "already linked"), (count, "Units are incompatible")] {
+        let body = json!({"report_id":id, "expected_revision":1,
+            "observations":[{"status":"submitted","payload":payload}]});
+        let error = state
+            .database
+            .submit_report_changes(
+                &user,
+                serde_json::from_value(body.clone()).unwrap(),
+                false,
+                None,
+            )
+            .await
+            .unwrap_err();
+        match error {
+            AppError::LoincCodeConflict {
+                incoming,
+                native: false,
+                ..
+            } => assert_eq!(incoming, "53328-1"),
+            AppError::BloodTestAssociation(text) => assert!(text.contains(message)),
+            other => panic!("unexpected rejection: {other}"),
+        }
+        let (status, response) =
+            crate::request(&router, "/api/v1/reports/submit", Some(&token), body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn restore_exemption_requires_snapshot_identity() {
+    let (directory, state) = fixture().await;
+    let path = directory.path();
+    let user = add_user(&state, USER).await.user_id;
+    create_link(&state).await;
+    let (id, rows) = legacy_report(&directory, &state, &user, &legacy_payloads()).await;
+    decisions(path, &[(&id, &rows)]);
+    fail_rescan(path, &state, &user, &id).await;
+    let before = state.database.report(&user, &id).await.unwrap();
+    for (index, field, value, expected) in [
+        (1, "raw_unit", "fixture-unit", "Units are incompatible"),
+        (0, "metric_id", "creatinine", "already linked"),
+        (0, "raw_result", "36.625", "already linked"),
+        (0, "raw_lab_code", "fixture-local", "already linked"),
+        (
+            0,
+            "raw_name",
+            "Fixture revised strip (53328-1)",
+            "already linked",
+        ),
+    ] {
+        let mut edited = rows.clone();
+        edited[index]["fields"][field] = json!(value);
+        decisions(path, &[(&id, &edited)]);
+        let summary = phase(path, &id, "apply", true, false).await;
+        assert!(
+            summary["error"].as_str().unwrap().contains(expected),
+            "{summary}"
+        );
+        assert_eq!(state.database.report(&user, &id).await.unwrap(), before);
+    }
+    // This directory has neither a configuration nor a database.
+    let empty = tempfile::tempdir().unwrap();
+    let mut altered = rows;
+    altered[0]["snapshot_payload_json"] = json!("{}");
+    decisions(empty.path(), &[(&id, &altered)]);
+    let rejected = phase(empty.path(), &id, "apply", true, false).await;
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("hash mismatch")
+    );
+    altered[0]["snapshot_payload_sha256"] = json!(hex::encode(Sha256::digest(b"{}")));
+    decisions(empty.path(), &[(&id, &altered)]);
+    let rejected = phase(empty.path(), &id, "apply", true, false).await;
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid gold snapshot payload")
+    );
+}
+
+#[tokio::test]
+async fn overlay_uses_the_snapshot_exemption() {
+    let (directory, mut state) = fixture().await;
+    let path = directory.path();
+    let user = add_user(&state, USER).await.user_id;
+    create_link(&state).await;
+    let initial_links = links(path).await;
+    let [coded, _, _] = legacy_payloads();
+    let (id, mut rows) = legacy_report(&directory, &state, &user, &[coded]).await;
+    let extra = payload("Fixture second strip (53328-1)", "32.375");
+    let mut extra_key = key("Fixture second strip");
+    extra_key["loinc"] = json!("53328-1");
+    rows.push(json!({"key":extra_key,"action":"submit_if_ready","class":"fixture",
+        "metric_id":"glucose","expect":{"raw_name":extra["raw_name"],"raw_result":extra["raw_result"]}}));
+    decisions(path, &[(&id, &rows)]);
+    let (_, ()) = tokio::join!(phase(path, &id, "rescan", false, true), async {
+        await_queued(&state, &user, &id).await;
+        worker_result(
+            &mut state,
+            vec![payload(CODED_FIXTURE, "34.875"), extra.clone()],
+        )
+        .await;
+    });
+    let candidates = state.database.report(&user, &id).await.unwrap();
+    let checked = phase(path, &id, "validate", false, true).await;
+    assert_eq!(checked["reports"][0]["state"], "rescanned");
+    let applied = phase(path, &id, "apply", false, false).await;
+    assert_eq!(applied["rows"][0]["action"], "overlay_gold", "{applied}");
+    assert_eq!(applied["gold_restored_without_reassociation"], 1);
+    assert_eq!(
+        applied["rows"][1]["outcome"], "reverted_pending",
+        "{applied}"
+    );
+    assert_eq!(applied["loinc_links"], json!([]));
+    assert_eq!(links(path).await, initial_links);
+    let document = state.database.report(&user, &id).await.unwrap();
+    let gold = named(&document, CODED_FIXTURE);
+    assert_eq!(
+        gold["observation_id"],
+        named(&candidates, CODED_FIXTURE)["observation_id"]
+    );
+    assert_eq!(gold["status"], "submitted");
+    assert_eq!(gold["payload"]["metric_id"], rows[0]["fields"]["metric_id"]);
+    assert_eq!(
+        gold["payload"]["raw_result"],
+        rows[0]["fields"]["raw_result"]
+    );
+    assert_eq!(
+        named(&document, extra["raw_name"].as_str().unwrap())["status"],
+        "pending"
+    );
+}
+
+// Include committed WAL pages before comparing bytes. This covers every row of both
+// databases, including jobs, analysis requests, account revisions, links and drafts.
+async fn database_hashes(path: &Path) -> Vec<String> {
+    let mut hashes = Vec::new();
+    for file in ["database.sqlite", "draft.sqlite"] {
+        let filename = path.join(file);
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&filename),
+        )
+        .await
+        .unwrap();
+        let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(busy, 0);
+        pool.close().await;
+        hashes.push(hex::encode(Sha256::digest(
+            std::fs::read(filename).unwrap(),
+        )));
+    }
+    hashes
+}
+
+#[tokio::test]
+async fn validate_reports_every_failure_across_reports_without_writing() {
+    let (directory, state) = fixture().await;
+    let path = directory.path();
+    let user = add_user(&state, USER).await.user_id;
+    create_link(&state).await;
+    let [coded, _, clean] = legacy_payloads();
+    let (first, first_rows) = legacy_report(&directory, &state, &user, &[coded, clean]).await;
+    let (second, second_rows) = legacy_report(
+        &directory,
+        &state,
+        &user,
+        &[payload("Fixture beta", "57.875")],
+    )
+    .await;
+    save(
+        &state,
+        &user,
+        &second,
+        json!([{"status":"pending", "payload":payload("Fixture edited draft", "15.625")}]),
+    )
+    .await;
+    let before_first = state.database.report(&user, &first).await.unwrap();
+    let before_second = state.database.report(&user, &second).await.unwrap();
+    let before_hashes = database_hashes(path).await;
+
+    let mut would_link = first_rows.clone();
+    would_link[1]["fields"]["raw_name"] = json!("Fixture clean (6777-7)");
+    let mut invalid = second_rows.clone();
+    invalid[0]["fields"]["raw_unit"] = json!("fixture-unit");
+    decisions(path, &[(&first, &would_link), (&second, &invalid)]);
+    let failed = phase(path, "", "validate", false, false).await;
+    let reports = failed["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["state"], "snapshot_matches");
+    assert_eq!(reports[0]["check_items"], "ok");
+    assert!(reports[0]["active_job"].is_null());
+    assert_eq!(reports[0]["edited_draft"], false);
+    assert_eq!(reports[1]["edited_draft"], true);
+    assert_eq!(reports[0]["batch"], "ok");
+    assert_eq!(reports[0]["rows"][0]["restore_exempt"], true);
+    assert_eq!(reports[0]["rows"][0]["restore"], "ok");
+    let today = reports[0]["rows"][0]["today"].as_str().unwrap();
+    for part in ["already linked", "existing=", "native=false"] {
+        assert!(today.contains(part), "{today}");
+    }
+    assert!(reports[0]["rows"][1]["would_link"]["glucose"].is_array());
+    assert_eq!(reports[1]["rows"][0]["restore_exempt"], false);
+    assert!(
+        reports[1]["rows"][0]["restore"]
+            .as_str()
+            .unwrap()
+            .contains("Units are incompatible")
+    );
+    assert_eq!(reports[1]["batch"], reports[1]["rows"][0]["restore"]);
+    let failures = failed["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 3, "{failed}");
+    for (id, check) in [
+        (&first, "would_link"),
+        (&second, "restore"),
+        (&second, "batch"),
+    ] {
+        assert!(
+            failures
+                .iter()
+                .any(|f| f["report_id"] == *id && f["check"] == check)
+        );
+    }
+    let needed = failed["needs_restore_exemption"].as_array().unwrap();
+    assert_eq!(needed.len(), 1);
+    assert_eq!(
+        needed[0]["gold_observation_id"],
+        first_rows[0]["gold_observation_id"]
+    );
+    assert_eq!(failed["totals"]["gold_rows_checked"], 3);
+    assert_eq!(failed["totals"]["batches_checked"], 2);
+    assert_eq!(
+        state.database.report(&user, &first).await.unwrap(),
+        before_first
+    );
+    assert_eq!(
+        state.database.report(&user, &second).await.unwrap(),
+        before_second
+    );
+    assert_eq!(database_hashes(path).await, before_hashes);
+
+    decisions(path, &[(&first, &first_rows), (&second, &second_rows)]);
+    let passed = phase(path, "", "validate", false, true).await;
+    assert_eq!(passed["failures"], json!([]));
+    assert_eq!(passed["reports"][1]["batch"], "ok");
+    let single = phase(path, &second, "validate", false, true).await;
+    assert_eq!(single["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(single["reports"][0]["sequence_index"], 1);
+    phase(path, "", "validate", true, false).await;
+    phase(path, "", "preflight", false, false).await;
+    assert_eq!(database_hashes(path).await, before_hashes);
 }

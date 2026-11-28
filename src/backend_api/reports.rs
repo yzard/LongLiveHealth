@@ -759,7 +759,7 @@ pub enum ReportResultStatus {
     Submitted,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReportResultChange {
     pub observation_id: Option<String>,
@@ -774,6 +774,25 @@ pub struct ReportSubmission {
     pub expected_revision: i64,
     pub context: Option<ReportContext>,
     pub observations: Vec<ReportResultChange>,
+}
+
+pub(crate) struct OperatorRestore<'a> {
+    /// Hash-verified submitted payloads in request order. None selects normal checks.
+    pub snapshots: &'a [Option<ImportedBloodTestItem>],
+    /// Roll back after rendering the response when false.
+    pub commit: bool,
+}
+
+pub(crate) fn restore_identity_matches(
+    snapshot: &ImportedBloodTestItem,
+    payload: &ImportedBloodTestItem,
+    resolved_id: &str,
+) -> bool {
+    snapshot.metric_id.as_deref() == Some(resolved_id)
+        && snapshot.raw_name == payload.raw_name
+        && snapshot.raw_lab_code == payload.raw_lab_code
+        && snapshot.raw_unit == payload.raw_unit
+        && snapshot.raw_result == payload.raw_result
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -1190,6 +1209,42 @@ impl Database {
         analysis_enabled: bool,
         lease: Option<&crate::jobs::ClaimedJob>,
     ) -> Result<Value, AppError> {
+        self.write_report_changes(user_id, request, analysis_enabled, lease, None)
+            .await
+    }
+
+    pub(crate) async fn restore_report_changes(
+        &self,
+        user_id: &str,
+        request: ReportSubmission,
+        analysis_enabled: bool,
+        restore: OperatorRestore<'_>,
+    ) -> Result<Value, AppError> {
+        if restore.snapshots.len() != request.observations.len() {
+            return Err(AppError::Invalid(
+                "Expected one snapshot entry per observation",
+            ));
+        }
+        if request.context.is_some() {
+            return Err(AppError::Invalid(
+                "Operator restore cannot change report context",
+            ));
+        }
+        if !restore.commit && analysis_enabled {
+            return Err(AppError::Invalid("Validation cannot enqueue analysis"));
+        }
+        self.write_report_changes(user_id, request, analysis_enabled, None, Some(restore))
+            .await
+    }
+
+    async fn write_report_changes(
+        &self,
+        user_id: &str,
+        request: ReportSubmission,
+        analysis_enabled: bool,
+        lease: Option<&crate::jobs::ClaimedJob>,
+        restore: Option<OperatorRestore<'_>>,
+    ) -> Result<Value, AppError> {
         let queue_analysis = analysis_enabled
             && request
                 .observations
@@ -1377,7 +1432,9 @@ impl Database {
         } else {
             HashSet::new()
         };
-        for mut observation in request.observations {
+        let mut operator_restored = 0;
+        for (index, mut observation) in request.observations.into_iter().enumerate() {
+            let snapshot = restore.as_ref().and_then(|r| r.snapshots[index].as_ref());
             if let Some(id) =
                 observation.payload.metric_id.as_deref().filter(|id| {
                     id.starts_with("custom:") || lab_metric_metadata::is_reported_id(id)
@@ -1518,7 +1575,14 @@ impl Database {
                     ));
                 }
                 let standard_unit = crate::laboratory::metric_standard_unit(&id, metric);
-                if !crate::laboratory::association_units_compatible(&id, standard_unit, payload) {
+                let restored = !new_definition
+                    && snapshot.is_some_and(|prior| restore_identity_matches(prior, payload, &id));
+                if restored {
+                    operator_restored += 1;
+                }
+                if !restored
+                    && !crate::laboratory::association_units_compatible(&id, standard_unit, payload)
+                {
                     return Err(AppError::BloodTestAssociation(format!(
                         "Units are incompatible for {}: imported unit {}; LLH blood test item unit {}. A verified conversion is required.",
                         payload.raw_name,
@@ -1545,6 +1609,7 @@ impl Database {
                 if let (Some(imported), Some(target)) = (imported_identity, target_identity)
                     && !new_definition
                     && !already_approved
+                    && !restored
                     && imported != target
                 {
                     return Err(AppError::BloodTestAssociation(format!(
@@ -1553,6 +1618,7 @@ impl Database {
                     )));
                 }
                 if let Some(code) = mapping_code.as_deref()
+                    && !restored
                     && previous.as_ref().is_none_or(|(status, prior)| {
                         status != "submitted"
                             || prior.metric_id.as_deref() != Some(id.as_str())
@@ -1639,6 +1705,13 @@ impl Database {
         }
         if queue_analysis {
             document["analysis_trigger"] = json!({"status":"queued"});
+        }
+        if let Some(restore) = restore {
+            document["operator_restored"] = json!(operator_restored);
+            if !restore.commit {
+                transaction.rollback().await?;
+                return Ok(document);
+            }
         }
         transaction.commit().await?;
         if let Err(error) = self.reconcile_report_drafts().await {

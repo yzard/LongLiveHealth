@@ -6,8 +6,8 @@ use crate::{
     lab_metric_metadata, laboratory,
     models::Job,
     reports::{
-        ImportedBloodTestItem, Observation, ReportResultChange, ReportResultStatus,
-        ReportSubmission, UnmappedChoice,
+        ImportedBloodTestItem, Observation, OperatorRestore, ReportResultChange,
+        ReportResultStatus, ReportSubmission, UnmappedChoice, restore_identity_matches,
     },
 };
 use clap::{Args, ValueEnum};
@@ -29,7 +29,7 @@ pub struct Arguments {
     #[arg(long)]
     decisions: PathBuf,
     #[arg(long)]
-    report_id: String,
+    report_id: Option<String>,
     #[arg(long, value_enum)]
     phase: Phase,
     #[arg(long)]
@@ -39,6 +39,7 @@ pub struct Arguments {
 #[derive(Clone, Copy, PartialEq, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
+    Validate,
     Preflight,
     Rescan,
     Plan,
@@ -50,7 +51,8 @@ enum Phase {
 struct DecisionsFile {
     version: u32,
     sequence: Vec<String>,
-    reports: Vec<ReportDecisions>,
+    // Decode each report in select so validation can continue after a malformed decision.
+    reports: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +97,9 @@ const REVIEWED: [&str; 9] = [
 struct Gold {
     gold_observation_id: String,
     snapshot_payload_sha256: String,
+    snapshot_payload_json: String,
+    #[serde(skip)]
+    snapshot: Option<ImportedBloodTestItem>,
     restore_payload: ImportedBloodTestItem,
     fields: Fields,
     owner_question: Option<String>,
@@ -164,7 +169,7 @@ impl Decision {
 }
 
 impl DecisionsFile {
-    fn select(self, id: &str) -> Result<(usize, ReportDecisions), AppError> {
+    fn select(&self, id: &str) -> Result<(usize, ReportDecisions), AppError> {
         let mut positions = self.sequence.iter().enumerate().filter(|(_, s)| *s == id);
         let Some((sequence_index, _)) = positions.next() else {
             return Err(AppError::Invalid("Report missing from decisions sequence"));
@@ -174,13 +179,15 @@ impl DecisionsFile {
                 "Unsupported decisions version or report sequence",
             ));
         }
-        let mut reports = self.reports.into_iter().filter(|r| r.report_id == id);
-        let mut report = reports
+        let mut reports = self.reports.iter().filter(|r| r["report_id"] == id);
+        let selected = reports
             .next()
             .ok_or(AppError::Invalid("Report missing from decisions"))?;
         if reports.next().is_some() {
             return Err(AppError::Invalid("Duplicate report in decisions"));
         }
+        let mut report = ReportDecisions::deserialize(selected)
+            .map_err(|_| AppError::Invalid("Invalid decisions file or unknown action"))?;
         let mut ids = HashSet::new();
         for row in &mut report.rows {
             match &mut row.action {
@@ -201,16 +208,19 @@ impl DecisionsFile {
                     if gold.fields.len() != REVIEWED.len()
                         || !REVIEWED.iter().all(|key| gold.fields.contains_key(*key))
                         || !ids.insert(&gold.gold_observation_id)
-                        || gold.snapshot_payload_sha256.len() != 64
-                        || !gold
-                            .snapshot_payload_sha256
-                            .bytes()
-                            .all(|c| c.is_ascii_hexdigit())
                     {
                         return Err(AppError::Invalid(
-                            "Invalid reviewed fields, snapshot hash or duplicate gold ID",
+                            "Invalid reviewed fields or duplicate gold ID",
                         ));
                     }
+                    let hash = hex::encode(Sha256::digest(gold.snapshot_payload_json.as_bytes()));
+                    if !hash.eq_ignore_ascii_case(&gold.snapshot_payload_sha256) {
+                        return Err(AppError::Invalid("Gold snapshot payload hash mismatch"));
+                    }
+                    gold.snapshot = Some(
+                        serde_json::from_str(&gold.snapshot_payload_json)
+                            .map_err(|_| AppError::Invalid("Invalid gold snapshot payload"))?,
+                    );
                     gold.restore_payload = gold.overlay(&gold.restore_payload)?;
                 }
                 Action::SubmitIfReady { expect, .. }
@@ -326,6 +336,12 @@ impl Database {
 }
 
 impl Snapshot {
+    fn active_job(&self) -> Option<&Job> {
+        self.job
+            .as_ref()
+            .filter(|j| matches!(j.status.as_str(), "running" | "queued"))
+    }
+
     fn rescan_status(&self, status: &str) -> bool {
         self.is_rescan && self.job.as_ref().is_some_and(|j| j.status == status)
     }
@@ -410,25 +426,22 @@ async fn execute(directory: &Path, args: &Arguments, summary: &mut Value) -> Res
     }
     let file: DecisionsFile = serde_json::from_reader(std::fs::File::open(&args.decisions)?)
         .map_err(|_| AppError::Invalid("Invalid decisions file or unknown action"))?;
-    let (sequence_index, report) = file.select(&args.report_id)?;
+    if args.phase == Phase::Validate {
+        return validate(directory, args, &file, summary).await;
+    }
+    let id = args
+        .report_id
+        .as_deref()
+        .ok_or(AppError::Invalid("--report-id is required for this phase"))?;
+    let (sequence_index, report) = file.select(id)?;
     summary["sequence_index"] = json!(sequence_index);
-    let config = Config::load(directory)?;
-    let db = Database::open_existing(&config.data_dir).await?;
-    let user = db
-        .credentials(&normalize_username(&args.username)?)
-        .await?
-        .ok_or(AppError::NotFound)?
-        .user_id;
-    let snapshot = db.reconciliation_snapshot(&user, &args.report_id).await?;
+    let (config, db, user) = open_account(directory, &args.username).await?;
+    let snapshot = db.reconciliation_snapshot(&user, id).await?;
     summary["job"] = json!(snapshot.job);
     if matches!(args.phase, Phase::Preflight | Phase::Rescan) {
         summary["rows_to_delete"] = json!(snapshot.rows.len());
     }
-    if snapshot
-        .job
-        .as_ref()
-        .is_some_and(|j| matches!(j.status.as_str(), "running" | "queued"))
-    {
+    if snapshot.active_job().is_some() {
         return Err(AppError::Conflict("Report extraction is active"));
     }
     if args.phase == Phase::Verify {
@@ -493,6 +506,198 @@ async fn execute(directory: &Path, args: &Arguments, summary: &mut Value) -> Res
     result
 }
 
+async fn open_account(
+    directory: &Path,
+    username: &str,
+) -> Result<(Config, Database, String), AppError> {
+    let config = Config::load(directory)?;
+    let db = Database::open_existing(&config.data_dir).await?;
+    let user = db
+        .credentials(&normalize_username(username)?)
+        .await?
+        .ok_or(AppError::NotFound)?
+        .user_id;
+    Ok((config, db, user))
+}
+
+fn validation_error(error: &AppError) -> String {
+    match error {
+        AppError::LoincCodeConflict {
+            existing, native, ..
+        } => {
+            format!("{error} (existing={existing}, native={native})")
+        }
+        _ => error.to_string(),
+    }
+}
+
+#[derive(Default)]
+struct Validation {
+    failures: Vec<Value>,
+    needs_restore_exemption: Vec<Value>,
+    rows_checked: usize,
+    batches_checked: usize,
+}
+
+async fn validate(
+    directory: &Path,
+    args: &Arguments,
+    file: &DecisionsFile,
+    summary: &mut Value,
+) -> Result<(), AppError> {
+    let ids = args
+        .report_id
+        .as_ref()
+        .map_or(file.sequence.as_slice(), std::slice::from_ref);
+    let mut validation = Validation::default();
+    let mut reports = Vec::new();
+    let mut account = None;
+    for id in ids {
+        let mut entry = json!({"report_id":id, "rows":[]});
+        let result = async {
+            let (index, report) = file.select(id)?;
+            entry["sequence_index"] = json!(index);
+            if account.is_none() {
+                account = Some(open_account(directory, &args.username).await?);
+            }
+            let (_, db, user) = account.as_ref().ok_or(AppError::Internal)?;
+            validation
+                .validate_report(db, user, &report, &mut entry)
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            entry["error"] = json!(validation_error(&error));
+            validation
+                .failures
+                .push(json!({"report_id":id, "error":entry["error"]}));
+        }
+        reports.push(entry);
+    }
+    let ok = validation.failures.is_empty();
+    *summary = json!({
+        "phase":args.phase, "report_id":args.report_id, "reports":reports,
+        "failures":validation.failures, "needs_restore_exemption":validation.needs_restore_exemption,
+        "totals":{"reports":reports.len(), "gold_rows_checked":validation.rows_checked,
+            "batches_checked":validation.batches_checked, "failures":validation.failures.len(),
+            "needs_restore_exemption":validation.needs_restore_exemption.len()}
+    });
+    if !ok {
+        return Err(AppError::Conflict("Gold restoration validation failed"));
+    }
+    Ok(())
+}
+
+impl Validation {
+    async fn validate_report(
+        &mut self,
+        db: &Database,
+        user: &str,
+        report: &ReportDecisions,
+        entry: &mut Value,
+    ) -> Result<(), AppError> {
+        let id = &report.report_id;
+        let snapshot = db.reconciliation_snapshot(user, id).await?;
+        entry["state"] = json!(if snapshot.check_snapshot(report).is_ok() {
+            "snapshot_matches"
+        } else if snapshot.rescan_status("failed") && snapshot.rows.is_empty() {
+            "restorable"
+        } else if snapshot.rescan_status("succeeded") && snapshot.submitted_hashes.is_empty() {
+            "rescanned"
+        } else {
+            "changed"
+        });
+        entry["edited_draft"] = json!(snapshot.edited);
+        entry["active_job"] = json!(snapshot.active_job());
+        entry["check_items"] = match report.check_items(db, user, false).await {
+            Ok(()) => json!("ok"),
+            Err(error) => {
+                let message = validation_error(&error);
+                self.failures
+                    .push(json!({"report_id":id, "check":"check_items", "error":message}));
+                json!(message)
+            }
+        };
+        if snapshot.active_job().is_some() {
+            entry["batch"] = json!("skipped");
+            return Err(AppError::Conflict("Report extraction is active"));
+        }
+
+        // Use the restore-only plan even if the old observations or fresh candidates exist.
+        let batch = plan(report, &[], true, entry)?;
+        let rows = entry["rows"].as_array_mut().ok_or(AppError::Internal)?;
+        for ((observation, prior), row) in batch.gold.iter().zip(&batch.snapshots).zip(rows) {
+            let request = || submission(id, snapshot.revision, vec![observation.clone()]);
+            let today = validate_submission(db, user, request(), &[None]).await;
+            let restore =
+                validate_submission(db, user, request(), std::slice::from_ref(prior)).await;
+            row["today"] = validation_status(&today);
+            row["restore"] = validation_status(&restore);
+            row["would_link"] = json!(restore.as_ref().ok().and_then(Option::as_ref));
+            let detail = json!({"report_id":id, "key":row["key"], "class":row["class"],
+                "gold_observation_id":row["gold_observation_id"]});
+            if restore.is_err() {
+                let mut failure = detail.clone();
+                failure["check"] = json!("restore");
+                failure["error"] = row["restore"].clone();
+                self.failures.push(failure);
+            } else if today.is_err() {
+                let mut needed = detail.clone();
+                needed["today"] = row["today"].clone();
+                self.needs_restore_exemption.push(needed);
+            }
+            if !row["would_link"].is_null() {
+                let mut failure = detail;
+                failure["check"] = json!("would_link");
+                failure["would_link"] = row["would_link"].clone();
+                self.failures.push(failure);
+            }
+            self.rows_checked += 1;
+        }
+        let result = validate_submission(
+            db,
+            user,
+            submission(id, snapshot.revision, batch.gold),
+            &batch.snapshots,
+        )
+        .await;
+        entry["batch"] = validation_status(&result);
+        if let Err(error) = result {
+            self.failures
+                .push(json!({"report_id":id, "check":"batch", "error":validation_error(&error)}));
+        }
+        self.batches_checked += 1;
+        Ok(())
+    }
+}
+
+async fn validate_submission(
+    db: &Database,
+    user: &str,
+    request: ReportSubmission,
+    snapshots: &[Option<ImportedBloodTestItem>],
+) -> Result<Option<Value>, AppError> {
+    let document = db
+        .restore_report_changes(
+            user,
+            request,
+            false,
+            OperatorRestore {
+                snapshots,
+                commit: false,
+            },
+        )
+        .await?;
+    Ok(document.get("updated_metric_loinc").cloned())
+}
+
+fn validation_status(result: &Result<Option<Value>, AppError>) -> Value {
+    match result {
+        Ok(_) => json!("ok"),
+        Err(error) => json!(validation_error(error)),
+    }
+}
+
 async fn wait_for_job(
     db: &Database,
     user: &str,
@@ -522,6 +727,7 @@ struct NewRow<'a> {
 
 struct Plan<'a> {
     gold: Vec<ReportResultChange>,
+    snapshots: Vec<Option<ImportedBloodTestItem>>,
     new_rows: Vec<NewRow<'a>>,
     refused: bool,
 }
@@ -547,6 +753,7 @@ fn plan<'a>(
 ) -> Result<Plan<'a>, AppError> {
     let mut plan = Plan {
         gold: Vec::new(),
+        snapshots: Vec::new(),
         new_rows: Vec::new(),
         refused: false,
     };
@@ -578,6 +785,7 @@ fn plan<'a>(
         let mut action = json!({"key":decision.key,"class":decision.class,"observation_id":row.map(|r| &r.observation_id)});
         match &decision.action {
             Action::SubmitGold(gold) => {
+                action["gold_observation_id"] = json!(gold.gold_observation_id);
                 let payload = if let Some(row) = row {
                     action["action"] = json!("overlay_gold");
                     action["differences"] = json!(differences(&row.payload, &gold.fields)?);
@@ -586,6 +794,14 @@ fn plan<'a>(
                     action["action"] = json!("restore_gold");
                     gold.restore_payload.clone()
                 };
+                let snapshot = gold.snapshot.as_ref().ok_or(AppError::Internal)?;
+                action["restore_exempt"] = json!(
+                    payload
+                        .metric_id
+                        .as_deref()
+                        .is_some_and(|id| restore_identity_matches(snapshot, &payload, id))
+                );
+                plan.snapshots.push(Some(snapshot.clone()));
                 plan.gold
                     .push(change(row, payload, ReportResultStatus::Submitted));
             }
@@ -646,17 +862,29 @@ impl Writer<'_> {
         &mut self,
         changes: Vec<ReportResultChange>,
         analysis: bool,
+        snapshots: Option<&[Option<ImportedBloodTestItem>]>,
     ) -> Result<Value, AppError> {
-        let request = ReportSubmission {
-            report_id: self.report.to_owned(),
-            expected_revision: self.revision,
-            context: None,
-            observations: changes,
+        let request = submission(self.report, self.revision, changes);
+        let document = match snapshots {
+            Some(snapshots) => {
+                self.db
+                    .restore_report_changes(
+                        self.user,
+                        request,
+                        analysis,
+                        OperatorRestore {
+                            snapshots,
+                            commit: true,
+                        },
+                    )
+                    .await?
+            }
+            None => {
+                self.db
+                    .submit_report_changes(self.user, request, analysis, None)
+                    .await?
+            }
         };
-        let document = self
-            .db
-            .submit_report_changes(self.user, request, analysis, None)
-            .await?;
         if let Some(links) = document.get("updated_metric_loinc") {
             self.loinc_links.push(links.clone());
         }
@@ -674,9 +902,16 @@ impl Writer<'_> {
         summary: &mut Value,
     ) -> Result<(), AppError> {
         let mut refused = plan.refused;
+        summary["gold_restored_without_reassociation"] = json!(0);
         if !plan.gold.is_empty() {
             let count = plan.gold.len();
-            self.save(plan.gold, analysis).await?;
+            let document = self
+                .save(plan.gold, analysis, Some(&plan.snapshots))
+                .await?;
+            summary["gold_restored_without_reassociation"] = document["operator_restored"].clone();
+            if !self.loinc_links.is_empty() {
+                summary["warnings"] = json!(["The gold request changed LOINC links"]);
+            }
             summary["gold_submitted"] = json!(count);
         }
         for row in plan.new_rows {
@@ -708,6 +943,7 @@ impl Writer<'_> {
                     ReportResultStatus::Pending,
                 )],
                 false,
+                None,
             )
             .await?;
         // reports/submit reads the full reports/get view before commit, including review-only issues.
@@ -726,7 +962,7 @@ impl Writer<'_> {
             .ok_or(AppError::Internal)?;
         if staged["resolved_metric_id"] == row.metric_id && issues.is_empty() {
             let submit = existing_change(staged, mapped, ReportResultStatus::Submitted)?;
-            match self.save(vec![submit], analysis).await {
+            match self.save(vec![submit], analysis, None).await {
                 Ok(_) => {
                     action["outcome"] = json!("submitted");
                     return Ok(true);
@@ -750,11 +986,24 @@ impl Writer<'_> {
             row.candidate.payload.clone(),
             ReportResultStatus::Pending,
         )?;
-        self.save(vec![revert], false).await?;
+        self.save(vec![revert], false, None).await?;
         self.reverted_rows_marked_edited
             .push(row.candidate.observation_id.clone());
         action["outcome"] = json!("reverted_pending");
         Ok(false)
+    }
+}
+
+fn submission(
+    report_id: &str,
+    revision: i64,
+    observations: Vec<ReportResultChange>,
+) -> ReportSubmission {
+    ReportSubmission {
+        report_id: report_id.to_owned(),
+        expected_revision: revision,
+        context: None,
+        observations,
     }
 }
 
