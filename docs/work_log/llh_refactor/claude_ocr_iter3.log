@@ -1,0 +1,50 @@
+bash: cannot set terminal process group (1596460): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 5 days, 10 hours, 3 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 47.70 GiB / 60.23 GiB (79%)
+                                         Swap: Disabled
+                                         Disk (/): 714.12 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+I added the diagnosis and the Iteration 3 plan as a new §8 at the end of `docs/ocr_v23_plan.md`. No other file changed, nothing is committed, and the private data and key were never printed. Iteration 3 itself hasn't been run, so the expected numbers are predictions.
+
+**Regression 1: flags**
+- **Function Health (`2f8f73f6`, `dbdce47f`):** this is a real prompt problem; the schema and decoder are fine. 37 rows are affected, all on pages where every row prints "In Range" (2f8f pages 9 and 11, dbdce page 10). On those pages the model itself returns null for every row, and the decoder passes that through unchanged. On pages that also have an abnormal row, it returns "In Range" correctly. The v23 `report_flag` line only gives abnormal examples, so the model treats an all-normal page as having no flags. v22's wording said to copy "the exact flag".
+- **MDLand (`a429541f`, `db8293cb`, `ec5a11ca`):** these are ground-truth errors, and v23 is correct. MDLand prints the flag over two lines, "Above High" and then "Normal". v23 always returns "Above High Normal". The ground truth uses that on three reports and "Above High" on the other three. In two rows the annotator attached the leftover "Normal" line to the next row (VLDL, GGTP). I rescored with 8 corrections in a `/tmp` copy of the adjudications, and v23 gets flag = 1.0 on all six MDLand reports. v22 drops to 0.958–0.985.
+
+**Regression 2: needs_review**
+- **`dbdce47f`:** this is noise. Six of its seven review pages come from one decoder warning that fires whenever a page prints two draw dates (Jul 30 and Nov 3). Every row on those pages already has its own checked date. The warning adds nothing: a row without its own date already triggers its own review.
+- **`28c6e703` page 1 (eGFR, population-specific codes) and `eadb84d3` page 4 (a "test not performed" row):** these reviews are correct. v22 silently suggested the wrong item, or an item for a test that was never run. The scorer doesn't show this because those ground-truth rows aren't standard catalog items.
+
+**Iteration 3: three small changes**
+1. **Prompt:** replace the single `report_flag` line so the model copies the flag or status exactly as printed, including normal results and all lines of a wrapped flag, and never from the reference column. "In Range" is added as an example. A bare "Normal" is deliberately not added, because of the MDLand wrapped line and "Normal (non-diabetic)" reference text.
+2. **Decoder:** remove the "more than one collection date" warning for pages with 2–8 dates. The warning for more than 8 dates stays.
+3. **Ground truth:** add the 8 MDLand flag corrections to your private `adjudications.json`. I didn't edit that file; the table in §8.2 lists the rows and their evidence.
+
+The schema stays the same. The cost is about 20 prompt tokens, plus about 3 output tokens per "In Range" row (v22 also returned these), and nothing else changes. The section also lists the tests to update and an evaluation plan: re-run the two Function Health reports twice, then one full 10-report pass and the Chinese check.
+
+**Expected result:** flag accuracy of 1.0 on all 10 reports, and `dbdce47f` needs_review back to 0.091, the same as v22. `28c6e703` and `eadb84d3` stay at 0.75 because those reviews are correct. To keep that visible, §8 proposes counting needs_review in two parts: justified identity and "not performed" reviews, and everything else.

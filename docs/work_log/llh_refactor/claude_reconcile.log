@@ -1,0 +1,66 @@
+bash: cannot set terminal process group (1731908): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 6 days, 1 hour, 8 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 4.36 GiB / 60.23 GiB (7%)
+                                         Swap: Disabled
+                                         Disk (/): 712.52 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+I've written both deliverables. Only 1 item needs your decision. Nothing ran against production, and no code changed; the plan is a spec for astra to implement.
+
+**What the comparison found** (v23, both runs, against the 714-row gold standard)
+- **All 714 gold rows were found by v23.** None are missing.
+- **707 rows match exactly.** 5 more differ only in name: the user renamed them during review (the printed text is still in the source quote). The gold name is kept.
+- **3 rows have a field that differs.** 2 are model errors, and the PDF text confirms the gold value: a range wrapped over two lines (already one of the 11 corrections), and a unit that only run 2 dropped. Gold wins. The third is the open question below.
+- **148 extra rows** are not in gold. All are printed on their page in the PDF, and none duplicates a gold row in the same report. Most look like rows the older OCR missed: for example, Cholesterol and HDL are missing in 3 reports, and one report has only 6 submitted rows.
+  - **108 submit**, with an existing item ID, but only if the app's own Ready-to-Submit check passes (correct item, no review issues). The server's LOINC compatibility check also applies.
+  - **38 stay pending.** These either need a new Browse item or use LOINC codes the app already flags as conflicting. You never submitted these in any report.
+  - **2 are never submitted.** They are "TNP" (test not performed) rows. They will stay pending, because the app has no way to discard a single row.
+
+**A risk the eval runs didn't show:** a production rescan drops numeric results that another report from the same lab already holds. The two Function Health reports share 21 such results, and you submitted both copies. I decided to restore them from gold through the normal submit path. History already removes these duplicates when it reads them, so nothing is counted twice and nothing is lost.
+
+**Files**
+- **Private analysis:** `reconcile/analysis.md` covers every class with its cause, PDF evidence and resolution.
+- **Decisions file:** `reconcile/decisions.json` lists, for every row, how to match it, what to do, the values or item ID, and a hash to check production hasn't changed since the snapshot.
+- **The scripts that produced them** are in the same folder.
+- **Repo plan:** `docs/ocr_reconcile_plan.md` contains no private values. It specifies a small `reconcile-report` command that runs inside the container with no user session:
+  - It runs in steps you can inspect: preflight, rescan, plan, apply, verify. Preflight, plan and verify write nothing, so they serve as the dry run.
+  - It goes through the same rescan and submit code the API uses, with no raw SQL. The running server does the rescan itself.
+  - A matched gold row gets the reviewed values written over the new OCR row, and a missing gold row is re-created from gold.
+  - A new row is saved with its item, checked, and only then submitted. If the check fails, it goes back to pending and is reported.
+  - If a rescan fails, a restore-only option puts every gold row back.
+  - It also covers the report order, a fresh backup, rollback, the verification steps, and a recommendation to remove the command after it has run.
+
+**Your decision (1 item):** Hepatitis C report from 2018-10-20 (`d97553d1`), page 2, "Signal to Cutoff (48159-8)", value 0.039.
+- **Gold:** no reference range.
+- **v23 and the PDF:** an interpretive table printed in the Range column under the row: Non-Reactive <0.90, Borderline 0.90–1.00, Reactive >1.00.
+- **Current setting:** the decisions file keeps gold (no range). Adopting the printed table would make it a 12th correction.
+
+Before the rescan, the preflight check must confirm 3 things in production that the snapshot can't show:
+- Your submitted rows are unchanged since the snapshot.
+- No pending row has edits of yours. The rescan deletes pending rows.
+- The account still has the items this relies on, especially the pH Urine and eGFR ones.

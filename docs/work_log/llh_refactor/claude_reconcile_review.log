@@ -1,0 +1,62 @@
+bash: cannot set terminal process group (1747850): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 6 days, 1 hour, 43 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 4.34 GiB / 60.23 GiB (7%)
+                                         Swap: Disabled
+                                         Disk (/): 713.74 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+I found no blockers. The review is in `/home/zyin/llh_refactor/claude_reconcile_review_out.md`, ranked BLOCKER / SHOULD / NIT, with file:line and fix instructions for Codex. My one condition is to rehearse the restore path on a copy of the backup before touching production (S1).
+
+**Dry run against the real decisions file.** I ran the commit's own Rust matching code in a throwaway worktree, which I then removed. The input was the real `decisions.json` plus the two stored v23 runs for each report. On both runs, for all 10 reports:
+- Every report loads, including the extra fields the real file has.
+- Every gold and `submit_if_ready` decision matches exactly one candidate. No two decisions claim the same row, and no candidate is left over.
+- The Rust keys match the Python keys exactly.
+- Applying the gold values onto a candidate loses nothing.
+- Every `expect` block matches its candidate.
+- The only miss is one `leave_pending` row that is already marked as appearing in only one run.
+
+The production rescan will be a third, different run. If it differs, the tool refuses or reports the row; it doesn't write the wrong data.
+
+**Safety.**
+- All gold rows go in one transaction, and a failed gold request changes nothing.
+- A second rescan, which would delete everything again, is refused once the snapshot has changed.
+- Gold values always replace the model's values for all 9 reviewed fields.
+- An ambiguous match stops the tool before any write.
+- The changes to shared code (`database/mod.rs`, `jobs.rs`, `routes.rs`, `main.rs`) don't change behaviour for the API or the mobile apps.
+- `unicode-normalization` was already pulled in by another crate. `unicase` is new and small, and it's needed to fold units the same way the Python side does (µ→μ).
+
+**SHOULD items:**
+- **S1 (do before production):** a rejected gold row would leave that report with no submitted results. This happens if a row fails the name-mismatch, unit or LOINC checks when it is submitted again, and more than 70 gold rows use a different item than the model suggested. To catch this beforehand, use a scratch copy of the backup and a server with an unreachable LLM URL. For each report, run the rescan so it fails, then run `apply --restore-only` and `verify`. This checks every gold row against the real data with no LLM cost.
+- **S2:** log the LOINC-link changes that submits can make to existing items. 14 new rows carry `precedent_loinc`, so they would link an item to a different LOINC code.
+- **S3:** pass the analysis flag on every submit and delete the fallback that writes a gold row again. Queuing analysis is an upsert per user, so this still gives one request. Today no analysis is queued if `apply` stops partway.
+- **S4:** the stage-then-revert step leaves reverted rows looking user-edited. Their content is unchanged, but this affects future rescans. Document it or accept it.
+- **S5:** add tests for the extra fields in the real file, tricky name and unit keys, and the case where another report already holds the same result.
+
+My dry-run build used the existing cache in `build/backend_api/target`; the repository itself is unchanged.
+
+GO

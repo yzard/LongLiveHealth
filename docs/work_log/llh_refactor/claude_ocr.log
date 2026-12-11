@@ -1,0 +1,55 @@
+bash: cannot set terminal process group (1430063): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 5 days, 6 hours, 5 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 4.48 GiB / 60.23 GiB (7%)
+                                         Swap: Disabled
+                                         Disk (/): 711.56 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+The inventory subagent is still running. I'll start writing the plan as soon as its results arrive.
+
+I've written `docs/ocr_v23_plan.md`. No other file was touched, nothing is committed, and no private data is in the repo. I used one subagent. I didn't run any extraction against the model; the eval is designed, not run.
+
+**What I found that changes the plan**
+- **The eval set has no Chinese text.** All 10 PDFs are English. The 8 "Chinese annual checkups" are English printouts from MDLand (an online patient portal). The prompt is bilingual anyway, but the eval can't measure Chinese quality. The plan adds a synthetic Chinese test page as a pass/fail gate and asks you for one real Chinese report.
+- **One report's ground truth is incomplete.** Report `eadb84d3` has 6 reviewed rows, while v22 extracted 82, so it's left out of precision. Because only submitted rows count as truth, the plan compares extra rows between v22 and v23 and checks new extras by hand.
+- **`latest_outputs.json` can't serve as the v22 baseline.** It mixes three models and includes 404 and invalid pages, so v22 must be re-run live on the same model.
+- **`ocr_normalization` isn't read by any app.** v23 can stop producing it and drop the unit-conversion arithmetic from the prompt; the server already does the conversions.
+- **Most of the rule-based code is also used by submit, Browse and Apple Health imports, so it stays.** What can be deleted is the MDLand-only collection-date parser in `documents.rs:274-369` (about 100 lines), the v22 decoder's repair code in `ocr.rs`, and the conversion and white-cell-count paragraphs of the v22 prompt.
+
+**What the plan contains**
+1. **Inventory:** every v22 heuristic with file:line, marked as move to prompt, keep as validation, shared with other paths, or delete.
+2. **Prompt and schema:** the full bilingual v23 prompt and a flat JSON schema. The model now also reports the dates printed in the page header, where each row's date came from, specimen, result kind and a structured negative threshold. The decoder fills the existing candidate payload with the same fields, so the apps decode exactly what they do today. The negative threshold is written into `notes` in the v22 format so Browse reads it unchanged. The MDLand date parser is replaced by the page-1 model output plus a strict check.
+3. **Switching:** a `PromptVersion` enum with a single production constant, and no config flag. A cutover commit flips the constant, and a cleanup commit in the same release deletes v22 entirely.
+4. **Eval harness:** a backend CLI subcommand `ocr-extract` that runs the real worker's rendering and row-acceptance code and writes JSON outside the repo, plus a standard-library Python scorer. The scorer matches on normalized name, LOINC code and page, with a fallback on item ID, and reports recall, approximate precision, value, unit, reference range, flag, date and suggestion accuracy (including wrong suggestions), per report and overall, over 3 runs each.
+5. **GPU budget:** a full pass is 55 pages at roughly 75 s per page. That's a 40-minute smoke test, at most about 4 h of prompt iteration on 6 reports with 4 held back, and a 5–8 h overnight decision run.
+6. **Cutover rule:** v23 must be at least as good as v22 on every metric overall, and no report may drop by more than the measured run-to-run noise. On top of that: dates hold on every MDLand page, no truncated pages, latency at most 1.3× v22, the Chinese gate passes, and the mobile contract tests pass.
+7. **Steps for Codex:** the implementation order with the exact fmt/clippy/test/node commands, the list of code to delete after cutover, and the tests to port rather than drop.
+
+**Decision for you:** the plan keeps the 8-line step that fills an empty row date from a validated report date, rather than trusting the model to copy it. Only the MDLand-specific date detection is deleted. If you want the model alone to handle dates, that step can go too, at some risk on MDLand pages 2–4.
+
+**Follow-up:** Chinese rows will rarely get an automatic item suggestion until approved Chinese aliases are added to the catalog data. That's a separate data task, not part of the cutover.

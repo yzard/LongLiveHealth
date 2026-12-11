@@ -1,0 +1,14 @@
+Implement the Claude review in ~/dev/longlivehealth/docs/refactor_review_claude.md ("Accepted implementation list", items 1-14), at HEAD ae76f3c on main. Read the whole review first, plus AGENTS.md. Apply the owner's skills in ~/.codex/skills (general-coding, refactoring, naming-conventions, oop-code, sql-coding, code-formatting).
+
+Owner decisions for the needs-care items (principle: existing mobile behavior must not change; prefer restoring the 07ff4b7 behavior over new rules):
+- Item 3 (clinical_labs): make conflicting_title negative-evidence only (pending only if the title infers a DIFFERENT known item); REVERT unit_conflict to the 07ff4b7 behavior. Keep the vitamin D rule. Do not query production data.
+- Item 4: explicit user selections reject only on negative name evidence (07ff4b7 rule); positive evidence only for automatic suggestions. Add the mobile_contract case.
+- Item 5: restore the qualitative_shape short-circuit (07ff4b7 behavior) in association_units_compatible; update docs/blood-test-items.md / tests accordingly.
+- Item 7: block blank-unit definitions whose name infers a built-in item; add test.
+- Item 8: merge observation rows with the non-qualifying original reference_days rows; add fixture test.
+- Items 1, 2, 6, 9-14: implement as written. Item 2: delete the OCR v23 scaffolding entirely (production stays on OCR v22; no live OCR comparison will be done), including the jsonschema dev-dependency, lockfile entries, tests/docker/ocr_eval*.py, docs/runbook references; update docs/validation/ocr-prompt-refactor-2026-11-26.md to a short note that v23 was evaluated offline and removed. Do not read any credentials.
+
+HARD CONSTRAINTS: mobile API contract and the 61 mobile endpoint contract tests stay green and unweakened; no production Swift change; no SQLite schema change (indexes are OK only if the review says needed — prefer none); do not push or deploy; do not weaken gates.
+
+After each item or small group: cd src/backend_api && cargo fmt --all --check && cargo clippy --locked --release --all-targets -- -D warnings && LONGLIVEHEALTH_LOINC_ARCHIVE=$HOME/dev/longlivehealth/dist/loinc/Loinc.zip cargo test --locked --release --all-targets ; repo root: node --test tests/frontend/*.mjs ; node --check src/frontend/*.mjs ; python3 tests/tools/test_mobile_api_contract.py ; python3 tests/tools/test_apple_catalog.py ; python3 -B -m unittest discover -s tests/archive -p 'test_*.py'. Commit only green states (commit docs/refactor_review_claude.md in the first commit). Append one line per commit to /home/zyin/llh_refactor/PROGRESS.md: "Review <hash>: item(s), lines -X/+Y, tests". If PROGRESS.md already has Review entries, resume after them.
+Finally append a "Claude review pass" section to /home/zyin/llh_refactor/IMPLEMENTATION_SUMMARY.md (correct the earlier v22 claim) with git diff --shortstat for src/backend_api and src/frontend vs 07ff4b7 and vs ae76f3c.

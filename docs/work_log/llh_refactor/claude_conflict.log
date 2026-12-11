@@ -1,0 +1,75 @@
+bash: cannot set terminal process group (1776841): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 6 days, 2 hours, 31 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 4.36 GiB / 60.23 GiB (7%)
+                                         Swap: Disabled
+                                         Disk (/): 711.99 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+Today's submit checks reject 8 of the 714 gold rows when they are sent back as new rows after a rescan. A fix that skips only the LOINC check is not enough, because 5 of the 8 fail the unit check. I've written both documents; no repo code was changed and `git status` is clean.
+
+**How I found them.** I didn't rely on reading the code alone. In a scratch copy of the repo outside the working tree, I loaded the account catalog from the backup into a test database. I then sent every gold row, one per request, through the real `submit_report_changes`. I ran it twice: once with HEAD's checks and once with a prototype of the fix. The scratch copy is deleted; the test and its outputs are kept privately in `reconcile/harness/`. I also confirmed that all 714 snapshot hashes match the verbatim payloads in `observations.json`. The reviewed corrections change only `report_flag` (8 rows) and `reference_range` (3 rows), never a name, code, unit, value or item ID.
+
+**Rows rejected today:**
+- **LOINC already linked to another item (3 rows, d97553d1, 2018):** Blood → `urine_occult_blood`, Glucose (53328-1) → serum `glucose`, Protein (50561-0) → serum `total_protein`. The 2019 report (28c6e703) holds the links to the custom urine items. The rehearsal only showed the first of these because a batch stops at its first error.
+- **Unit incompatible (5 rows):**
+  - d97553d1 urine RBC 0-5 /hpf → blood `rbc` count.
+  - a429541f e-GFR African American printed in mL/min; the item uses mL/min/1.73m2.
+  - Three dbdce47f urine microscopy rows reading "None Seen" with no unit, against /hpf items.
+- **Not checkable offline (4 rows):** rows on Apple Health (`clinical:`) items. The local test database has no health records, so the new `validate` phase on the backup copy has to settle these.
+- **Extras:** 79 of 108 `submit_if_ready` rows would submit. The other 29 stay pending for the expected reasons: unverified LOINC variants, unit or missing-unit warnings, and clinical items.
+
+**Proposed fix: operator restore of rows that match the snapshot.** The CLI passes each gold row's snapshot payload to the submit path, as the submitted row the rescan deleted. Apply first checks that this JSON hashes to the value preflight verified. A row counts as restored only if its item ID, name, lab code, unit and value all equal the snapshot. For those rows the server skips three checks: name mismatch, LOINC re-linking and unit compatibility. The first two are already skipped today for an unchanged submitted row; the unit check is the only new exemption. All other checks still run.
+
+- **Normal users are unaffected:** the new entry point is crate-internal and only the CLI calls it. The request structs reject unknown fields, so no client can ask for the exemption.
+- **Data and links stay exact:** in the prototype, no gold row created a LOINC link, so report order doesn't matter.
+
+**Whole-run `validate` phase.** For every gold row of every report, it runs today's checks and the restore checks in transactions that are rolled back, then runs each report's full batch the same way. It lists every failure at once and never commits.
+
+**28c6e703:** skip it and ask the owner. Their edited draft asks for a new "Bacteria in Urine" item. The built-in `urine_bacteria` already has that name and the 33218-9 link, so the API would refuse the draft as drafted; they probably meant `urine_bacteria`. A rescan would delete their edit. The other 9 reports don't depend on this one.
+
+**New owner questions** (Q1 already existed):
+- **Q2:** d97553d1's urine Glucose, Protein and RBC are in the serum and blood items, so they show in those charts. I recommend restoring them exactly and having the owner move them to the urine items in the app afterwards.
+- **Q3:** urine hemoglobin exists as two items, built-in `urine_occult_blood` and custom "Hemoglobin in Urine".
+- **Q4:** e-GFR rows printed in mL/min show as historical values only. Is that acceptable?
+- **Q5:** product note: should "None Seen" count as a qualitative result? No action now.
+- **Q6:** how to resolve the 28c6e703 draft.
+
+**Before the next rehearsal:**
+1. Add `snapshot_payload_json` to `build.py` and regenerate `decisions.json`.
+2. Restore a fresh backup copy to the NAS rehearsal directory, because d97553d1 in the current copy is already rescanned and empty.
+3. Run `validate` and expect zero failures.
+
+Files are in `~/llh_refactor`:
+- `ocr_eval/reconcile/conflicts.md`
+- `codex_conflict_brief.md`
+
+That alert is from a leftover monitor on the scratch build. It doesn't change anything: the build had already finished and the analysis used its results. The monitor hadn't fired because the build process exited before it could see it. I also deleted the scratch copy afterwards, so nothing is left running. No action needed.
+
+The second "failed" alert is from the other leftover wait loop on the same scratch build, and it doesn't affect anything. That loop could never end by itself: `pgrep` matched the loop's own command line, so it kept finding a "running" build. It was eventually killed (exit 144).
+
+The build had already succeeded before then, and both harness runs completed. Their results are what `conflicts.md` and the Codex brief are based on. Nothing from that scratch work is still running.

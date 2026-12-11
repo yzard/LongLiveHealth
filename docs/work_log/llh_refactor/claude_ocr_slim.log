@@ -1,0 +1,53 @@
+bash: cannot set terminal process group (1524827): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 5 days, 8 hours, 2 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 47.47 GiB / 60.23 GiB (79%)
+                                         Swap: Disabled
+                                         Disk (/): 713.57 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+I wrote `docs/ocr_v23_slim_review.md` and changed nothing else. The main finding is that net ≤ 0 is not reachable without dropping something you said to keep. Even if all the cuts I found are made, `src/backend_api` would still be about **+270** lines vs main: about +205 of Rust and +66 of prompt and schema text.
+
+**Where the +621 comes from:** the new decoder `ocr/page.rs` (+477), the `ocr-extract` command (+285) and the prompt and schema (+66). Removing v22 saved −225 across `documents.rs`, `ocr.rs` and `worker.rs`.
+
+**Proposed cuts (about −350 lines in total):**
+1. **Make `ocr-extract` minimal (−220).** Keep only `--input` and print one JSON line per page to stdout. This removes the repo-path guard, the file permission helpers, the output folder layout and the `--runs`, `--pages`, `--username` and `--config` options. `--config` breaks the general-coding rule against a second configuration path. Two Python test scripts would copy `config.toml` into their own data directory instead.
+2. **Stop building `browse_metric_index` (−38).** It is built on every extraction (one full Browse catalog build per job) and sent to the model, but the v23 prompt never mentions it. The same is true of `report_collection_date` in the model message. This changes what the model sees, so it needs one live re-check on report `04c9ffac` before merging.
+3. **Store the decode diagnostics in the response body (−30).** Today the report view re-parses archived v23 output to rebuild them. Old v22 runs keep the legacy check. You need to decide how to handle v23 runs already in production, which have no stored diagnostics.
+4. **Remove repeated checks in `ocr/page.rs` (−40):**
+   - 14 attributes that make nullable keys mandatory;
+   - length checks that `validate` already does;
+   - a hand-written number grammar for negative thresholds.
+5. **Worker (−15).** `ReportPages::accept` validates every row a second time. That branch can never fail, so delete it. Drop administrative rows in one place. Smaller items (−6) and a rename to `report_collection_date`/`page_collection_date` complete the list.
+
+**Bugs found:**
+- **L1 (low–medium):** when the model sets conflicting proposals (for example both `metric_id` and `new_item`), the decoder returns early. A row that would have matched on its printed LOINC loses its candidate, and a code-conflict row gets a generic note.
+- **L2:** with `ocr-extract --pages 2-…`, page 1 is skipped, so pages 2+ never get the report collection date that production would fill in.
+- **L3:** an invalid model reply (422) is reported as `ProviderUnavailable` instead of an invalid-output error.
+- **L5:** the two-digit year check can pass when the printed year is wrong. The plan specifies it, so the doc only notes it.
+
+The doc ends with an ordered 8-step "Accepted list" for Codex. The last step tells it not to cut validation, the date fill or the v22 archive check to reach 0 without your approval.

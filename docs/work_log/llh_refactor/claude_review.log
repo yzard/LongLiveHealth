@@ -1,0 +1,52 @@
+bash: cannot set terminal process group (1372872): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 5 days, 3 hours, 51 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 4.51 GiB / 60.23 GiB (7%)
+                                         Swap: Disabled
+                                         Disk (/): 710.63 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+I wrote the review to `docs/refactor_review_claude.md`. No other files were changed. Nothing was compiled or run except a query plan check in an in-memory SQLite database.
+
+**Overall:** the mechanical cleanup is sound. It keeps the mobile API's field names, status codes, error shapes, pagination and session handling unchanged. The real risks are rule changes that went in under "refactor" commits.
+
+**Logic bugs and mobile risks (P1):**
+- **Apple Health lab results drop out of charts.** Clinical results are now set aside as pending when their title doesn't positively match the item, or when a unit is printed on a dimensionless item. Urine ketones in mg/dL is one common case. Installed apps have no screen to review pending clinical records, so users would lose history silently.
+- **Review submit now rejects explicit links.** A user who links a printed name to an existing item now gets an error unless the name matches an approved alias. The installed apps have no way to add an alias.
+- **Qualitative results now fail association.** A result like "Negative" with a printed unit can no longer link to a dimensionless item.
+- **One bad derived image fails the whole export.** Export v2 stops if any regenerable processing copy is missing or changed.
+- **Export v2 is safe for mobile.** The apps only list and download the ZIP; they never read the manifest.
+
+**Smaller issues (P2):** a new item with a blank unit can duplicate a built-in item. The chart's daily reference rows are replaced wholesale, which can drop rows. The production v22 OCR decoder did change, despite the summary saying it didn't. There are also two small frontend fixes.
+
+**Over-engineering:** delete all of the offline OCR v23 work: the schema, prompt and decoder, the evaluation scripts, fixtures and docs, and the `jsonschema` dev-dependency it pulls in. That is about 1,000 lines with the lockfile. I'd also fold a few wrappers that only add one optional parameter, and move test modules out of source files into `tests/`.
+
+**Size:** the +836 backend lines break down as lockfile 328, v23 schema 405, prompt 13, alias JSON 39, Rust 51. The listed cuts save about 1,160 lines, leaving the backend about 320 lines smaller than 07ff4b7.
+
+**Startup query:** it predates this refactor and runs in `raw::remove_orphans` before the server starts listening. The query plan shows a full scan of `health_originals` plus a temporary sort to remove duplicates. The fix is to walk the files on disk first, then check each one with four `EXISTS` lookups. The query plan confirms every lookup uses an existing index, so no schema change is needed. Running it in the background instead would be unsafe as written, because it could delete files from uploads that arrive mid-scan.
+
+The file ends with a 14-item implementation list, each item marked safe or needs-care.

@@ -1,0 +1,9 @@
+Context: Long Live Health OCR v23 (~/dev/longlivehealth). docs/ocr_v23_plan.md has your plan + Iteration 1. Branch ocr-v23-cutover (HEAD cec0685) holds the cutover + slim changes (docs/ocr_v23_slim_review.md). A live eval is running with the Iteration-1 binary (commit 5e6d9a3 code) vs v22 on 10 real reports, 2 runs each.
+Interim results (scorer with the private adjudications applied):
+- 04c9ffac (Chinese, 4p) and 28c6e703 (Chinese, 4p): v23 >= v22 on every metric (v23 better on flag/reference range).
+- 2f8f73f6 (Function Health, 11p, 126 GT rows): v22 = 1.0 on recall/value/unit/range/flag/date in both runs. v23 run-1: one invalid page -> recall 0.921, value accuracy 0.862; run-2: recall 1.0 but value 0.968. v23 is ~35% faster.
+PRIVATE data (never commit; never print the API key in config.toml): /home/zyin/llh_refactor/ocr_eval/
+- iter1/runs/v23/<report>/run-{1,2}/page-N.json + page-N.raw.json (v23 decoded + raw replies); full/runs/v22/<report>/run-{1,2}/ (v22)
+- reports/observations.json (GT), reports/adjudications.json (corrections), reports/*.pdf
+- more reports finish over the next ~90 min in iter1/runs/v23 (iter1/done-<id> markers); rerun ~/llh_refactor/ocr_eval/interim.sh to rescore finished ones (prints per-run metrics).
+Task: diagnose exactly which rows/values v23 gets wrong on 2f8f73f6 (and any other finished report with a regression) and why the page was invalid — compare raw replies vs GT and v22 row by row (write yourself a small throwaway script under /tmp if useful). Then design "Iteration 2": minimal prompt/schema/decoder edits to fix them, applied on top of branch ocr-v23-cutover (the production code now), keeping it lean and not slower. Also make invalid pages recoverable if it is cheap and deterministic (e.g. one retry of an invalid page). Append the diagnosis + Iteration 2 as a new section at the end of docs/ocr_v23_plan.md on branch ocr-v23-cutover (modify no other file; do not commit). No subagents. Print a short summary.

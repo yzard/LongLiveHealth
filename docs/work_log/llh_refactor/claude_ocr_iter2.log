@@ -1,0 +1,70 @@
+bash: cannot set terminal process group (1576443): Inappropriate ioctl for device
+bash: no job control in this shell
+                  -`                     zyin@archlinux
+                 .o+`                    --------------
+                `ooo/                    OS: Arch Linux x86_64
+               `+oooo:                   Host: MS-7E59 (2.0)
+              `+oooooo:                  Kernel: Linux 7.3.5-arch1-1
+              -+oooooo+:                 Uptime: 5 days, 9 hours, 9 mins
+            `/:-:++oooo+:                Packages: 1 (appimage), 17 (flatpak), 1524 (pacman)
+           `/++++/+++++++:               Shell: bash 5.3.20
+          `/++++++++++++++:              Display (27GN950): 2160x3840 @ 2.67x in 27", 144 Hz [External]
+         `/+++ooooooooooooo/`            Display (GSM5BCD): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+        ./ooosssso++osssssso+`           Display (PG27UCDM): 3840x2160 @ 1.5x in 27", 60 Hz [External]
+       .oossssso-````/ossssss+`          Desktop Environment: sway;wlroots
+      -osssssso.      :ssssssso.         Window Manager: Sway 1.12 (Wayland)
+     :osssssss/        osssso+++.        Theme: Breeze-Dark [GTK2], Breeze [GTK3/4]
+    /ossssssss/        +ssssooo/-        Icons: breeze [GTK2/3/4]
+  `/ossssso+/:-        -:/+osssso+-      Font: Noto Sans (10pt) [GTK2/3/4]
+ `+sso+:-`                 `.-/+oso:     Cursor: breeze (36px)
+`++:.                           `-/+/    Terminal: xterm-256color
+.`                                 `/    CPU: AMD Ryzen 7 9800X3D (16) @ 5.27 GHz
+                                         GPU 1: AMD Radeon 610M [Integrated]
+                                         GPU 2: NVIDIA GeForce RTX 5090 [Discrete]
+                                         Memory: 47.46 GiB / 60.23 GiB (79%)
+                                         Swap: Disabled
+                                         Disk (/): 714.09 GiB / 914.83 GiB (78%) - ext4
+                                         Disk (/mnt/game): 598.41 GiB / 915.82 GiB (65%) - ext4
+                                         Local IP (enp7s0): 192.168.1.20/24
+                                         Locale: en_US.UTF-8
+                                         
+                                         [40m   [41m   [42m   [43m   [44m   [45m   [46m   [47m   [m
+                                         [100m   [101m   [102m   [103m   [104m   [105m   [106m   [107m   [m
+I've appended the diagnosis and the Iteration 2 design as §7 at the end of `docs/ocr_v23_plan.md`. No other file changed and nothing is committed. This covers the 4 reports that have finished. The other 6 are still running, and I have not implemented or tested any of the Iteration 2 changes yet.
+
+**Why the page was invalid (2f8f73f6, run 1, page 10)**
+- The model's reply was complete and valid JSON. But `collection_dates` had 10 identical entries, one per row, because Function Health prints the draw date on every row.
+- The decoder allows at most 8 entries, so it rejected the whole page and all 10 rows were lost. That accounts for all of the recall drop.
+- This is systematic: 6 of the 11 pages in run 1 had exactly 8 copies, filling up to the schema's limit. The prompt never says to list each date only once.
+
+**Rows with wrong values (every value miss falls into these)**
+- **"(calc)" kept in the result:** `115 (calc)` instead of `115`, on 6 rows in run 1 and 3 in run 2. The v22 prompt said to put calculation notes in `notes`; v23 dropped that sentence.
+- **Unit kept in the result:** `43 ng/mL` on 8 rows, all on page 9, in run 1 only. The prompt already says "No unit", so prompt wording alone isn't reliable here.
+- In both cases `raw_unit` and the quoted row were correct; the unit was duplicated, not misread.
+
+**Regressions hidden by `interim.sh`** (its output strips candidate accuracy and needs-review rate, and §4 uses candidate accuracy)
+- **Candidate accuracy:** 28c6e703 is 0.857 vs 0.946 for v22, and 52921c01 is 0.979 vs 1.0.
+  - The model proposed the correct item each time (AST, ALT, BUN, Cholesterol, LDL Calc., FT4, Nitrites). The server's identity check rejected them because names like "AST (SGOT)" aren't exact approved aliases.
+  - The plan's "or a LOINC match" path was never implemented, even though the printed codes map to those same items in `LOINC_METRICS`. Except for Nitrites, whose code 50558-6 isn't in the table.
+  - The rejection note also marks those pages for review.
+- **Needs-review noise:** 7 of 11 pages in 2f8f73f6 run 2 were flagged. `date_printed` came back null or in ISO form, so the row dates were cleared, then refilled with the same date. The date score stayed 1.0.
+- **Speed:** v23 uses 30–40 % fewer completion tokens. The slow wall time on 04c9ffac comes from time spent outside the model call, probably the shared GPU queue, not from v23.
+
+**Iteration 2 (§7.3)**
+1. **Prompt, three edits:**
+   - Split the result with an example: `402 mcg/dL (calc)` becomes result `402`, unit `mcg/dL`, notes `(calc)`.
+   - Say that "(calc)" goes in notes.
+   - List each distinct collection date once, and take a row's date from that list.
+2. **Schema:** remove `date_printed`. It saves about 100 tokens on a 12-row page and is never stored.
+3. **Decoder:**
+   - Remove duplicate collection dates. Too many distinct dates drops the dates with a warning instead of failing the page.
+   - Accept a row date only if it is one of the page's validated collection dates; on a page with two dates, the row must quote its own.
+   - Split a numeric result only when the rest is exactly the row's unit and/or a "(…)" note that appears in the quoted row.
+   - Accept the model's item when the printed LOINC maps to it and the name doesn't conflict, keeping the existing unit checks.
+4. **Recovery:** retry an invalid page once, only when the model stopped normally (`finish_reason=stop`). The retry resends the same messages plus the rejected reply and one fixed correction message, so the cached prompt is reused. It is recorded as `attempts: 2`.
+
+The expected result is v22 parity on recall, value and candidate accuracy, with no invalid pages and slightly fewer tokens. Two things remain open:
+- Nitrites stays in review unless 50558-6 is added to `LOINC_METRICS`. That table is shared with Browse and clinical imports, so I left it as follow-up F4. Without it, 28c6e703 ties v22 at 53/56.
+- A fresh v23 run is needed. The cutover branch has changed what is sent to the model since the build used for this eval, so these numbers aren't a direct baseline.
+
+The prompt and plan call 04c9ffac and 28c6e703 "Chinese" reports, but plan §0 found they are English MDLand printouts. Only the synthetic gate in §3.7 tests Chinese.
