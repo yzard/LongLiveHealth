@@ -1,5 +1,7 @@
 # API v1 实现契约
 
+验证模型响应时，固定脱敏输入和推理参数，分别记录模型输出、服务端校验和客户端展示结果。用缺失字段、冲突证据和未知引用测试失败路径。模拟响应只能验证接口行为。
+
 血检项目与导入结果的术语和关联约束以[血检领域模型](blood-test-items.md)为准。
 
 前缀 `/api/v1/`；除下载 GET 外均 POST。JSON 为 snake_case。`server/status`、`session/login` 无需会话；`session/refresh`、`session/revoke` 验证请求体中的续期凭据，其余需 `Authorization: Bearer <token>`。未列出的字段不接受，不能传 user_id。ISO 日期支持 `YYYY-MM-DD` 或带时区 RFC3339，健康明细时间为 Unix 整数秒；iPhone payload 同时保存原始小数秒。

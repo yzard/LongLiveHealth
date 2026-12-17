@@ -2,6 +2,10 @@
 
 Long Live Health 仅部署 backend_api 一个业务服务。上传的 PDF/图片仍先归档，持久化后台任务负责逐页渲染、文字证据、图像缩放、提示、模型请求、结构验证与草稿保存。用户点击 Submit 后，指标才进入正式库。没有独立 OCR HTTP 接口或 Python/GPU 容器。
 
+## 验证页面提取
+
+当前页面提示词为 `laboratory-page-v23`，源文件为 [laboratory.txt](../../src/backend_api/prompts/laboratory.txt)。固定页面图像、文字层、目录、模型和生成参数，对比同一组脱敏样本。检查跨栏、续行、定性结果和缺失日期。逐行核对原文引用与识别字段，单独检查目录关联，避免把结构校验通过当成内容正确。保留原有运行记录和版本号。
+
 ## 一份配置
 
 API 使用 `--data-dir /data`，只读取 `/data/config.toml`。`[llm]` 包含共享 `/v1` URL、模型、内嵌 API 密钥、超时和生成参数；OCR 与 Analytics 使用同一个配置。`[extraction]` 只指定 OCR 输出 token 数和图像像素预算，没有第二套地址或密钥。`analysis_enabled` 控制可选的分析功能，OCR 始终可用。

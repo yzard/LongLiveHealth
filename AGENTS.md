@@ -1,6 +1,6 @@
 # Blood test domain
 
-Read docs/blood-test-items.md before changing laboratory imports, review, linking, Browse, or reference ranges.
+Read [the domain contract](docs/blood-test-items.md) before changing laboratory imports, review, linking, Browse, or reference ranges.
 
 - An LLH blood test item is the account's durable Browse identity. It has zero or more LOINC codes and entries from multiple sources.
 - An imported blood test item preserves the source name, value, unit, reference interval, collection date, codes and original evidence. OCR, PDF, images and Apple Health clinical records follow this model.
@@ -11,3 +11,5 @@ Read docs/blood-test-items.md before changing laboratory imports, review, linkin
 - Keep each source's reference intervals attributable. Group equal bounds with the same unit and inclusivity. List all contributing sources, mark general guidance, and count each measured day once per interval.
 - Use ImportedBloodTestItem for extracted result payloads and LlhBloodTestItem for owned item definitions. Existing metric_id wire fields identify an LLH item. Do not use a report title as a substitute for its approved item ID.
 - Update producers, consumers and behavioral tests together. Apply the same contract to iOS, Android and API callers.
+
+For prompt changes, replay the same synthetic page and catalog with fixed inference settings. Compare the raw fields, proposed links, interval provenance and measured-day counts. Include an ambiguous match. Report parser checks separately from actual model output.

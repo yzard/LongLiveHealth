@@ -24,6 +24,10 @@ Normalization produces derived values and intervals. Original values and units r
 
 A source interval belongs to the imported result and its source. Group equal bounds with the same unit and inclusivity. List all contributing sources, mark general guidance, and count each measured day once per interval. Multiple source intervals may coexist under one LLH item. Published medical guidance has its own provenance and applicability conditions.
 
+## Verification example
+
+Use two synthetic reports for the same item on the same day. Give them identical bounds, units and inclusivity. Expect one measured day and both sources in the interval group. Change one endpoint from inclusive to exclusive and verify that the groups split while the original values remain unchanged.
+
 ## Storage boundary
 
 `observations` stores submitted report results and their LLH item IDs. `draft.observations` stores pending report results. `health_records` preserves platform clinical imports. These transport-specific stores must resolve to the same LLH item contract for Browse. The current schema in `src/backend_api/database/schema.sql` is authoritative.
