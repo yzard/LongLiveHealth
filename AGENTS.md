@@ -13,3 +13,7 @@ Read [the domain contract](docs/blood-test-items.md) before changing laboratory 
 - Update producers, consumers and behavioral tests together. Apply the same contract to iOS, Android and API callers.
 
 For prompt changes, replay the same synthetic page and catalog with fixed inference settings. Compare the raw fields, proposed links, interval provenance and measured-day counts. Include an ambiguous match. Report parser checks separately from actual model output.
+
+## Verification across clients
+
+Trace imports through the page prompt, parser, draft and review UI. Check [the API contract](docs/api.md) and `tests/backend_api/` against the affected clients. For analysis or coaching, verify evidence IDs and the response schema with both sufficient and insufficient evidence. Keep personal records out of reports. Distinguish simulated responses from live inference and identify any untested platforms.
