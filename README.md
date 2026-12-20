@@ -4,7 +4,7 @@
 
 The product is named **Long Live Health**. The GitHub repository is `yzard/LongLiveHealth`; the working directory is `longlivehealth`. The new app uses the `dev.longlivehealth.ios` installation identity. Existing server accounts and health records are retained; install the new app and sign in again.
 
-开源、可自托管的 health data center（健康数据中心）。目标是读取不同设备和平台的可用数据，统一整合、保存与导出，并提供辅助分析。项目采用 [MIT 许可证](LICENSE)，完全没有硬件产品；没有公开接口、健康平台或文件导出通道的封闭设备不支持。
+源码可见、可自托管的 health data center（健康数据中心）。目标是读取不同设备和平台的可用数据，统一整合、保存与导出，并提供辅助分析。项目采用 [MITNC-1.0 许可证](LICENSE)，完全没有硬件产品；没有公开接口、健康平台或文件导出通道的封闭设备不支持。
 
 当前实现：Rust + SQLite `backend_api`、iOS 和 Android 客户端。API 内置血检 OCR 的页面预处理、提示词和结果校验；OCR 与 Analytics 共用 `[llm]` 配置，通过配置的模型名称调用推理服务。Long Live Health 只部署一个业务服务，不运行模型进程。
 
